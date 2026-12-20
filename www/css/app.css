@@ -508,3 +508,29 @@ button.danger { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--
 .loan-card strong { display: block; margin-bottom: 4px; }
 .loan-card .loan-edit { display: grid; gap: 6px; margin-top: 8px; }
 .loan-card .loan-edit label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.group-head { list-style: none; font-size: 13px; font-weight: 600; color: var(--muted); margin: 12px 0 4px; }
+.loan-card .note, p.note.wide { margin: 4px 0; }
+.loan-bal { display: grid; gap: 8px; margin: 12px 0; }
+.loan-bal .loan-card { text-align: left; cursor: pointer; font: inherit; color: var(--fg); width: 100%; }
+.loan-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 10px; }
+.loan-table th, .loan-table td { border-bottom: 1px solid var(--line); padding: 5px 4px; text-align: right; white-space: nowrap; }
+.loan-table th:first-child, .loan-table td:first-child { text-align: left; }
+.loan-tx { display: flex; justify-content: space-between; gap: 8px; align-items: center; border-bottom: 1px solid var(--line); padding: 6px 0; font-size: 13px; }
+
+/* Loan screen */
+.loan-terms { font-style: italic; }
+.loan-sched { margin-top: 10px; }
+.loan-sched > summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+
+/* Read balances */
+.rb-card { border: 1px solid rgba(127,127,127,.35); border-radius: 10px; padding: 10px 12px; margin-top: 8px; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.rb-off { color: var(--danger, #b3261e); }
+
+/* Alert swipe */
+li.row.compact { position: relative; touch-action: pan-y; }
+li.row.compact[data-hint="edit"] { box-shadow: inset 6px 0 0 #1F5D3A; }
+li.row.compact[data-hint="ignore"] { box-shadow: inset -6px 0 0 #9c3328; }
+
+.rb-card > summary { cursor: pointer; list-style: none; }
+.rb-card > summary::-webkit-details-marker { display: none; }
+.rb-old { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(127,127,127,.25); font-size: 13px; }

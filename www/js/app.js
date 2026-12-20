@@ -149,6 +149,7 @@ window.startExpenseApp = async () => {
     x: ["M6 6l12 12", "M18 6L6 18"],
     pen: ["M4 20h4L19 9l-4-4L4 16v4z", "M13.5 6.5l4 4"],
     bin: ["M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13"],
+    rate: ["M5 19L19 5", "M7 7h.01", "M17 17h.01"],
     close: ["M6 6l12 12", "M18 6L6 18"],
   };
   const iconBtn = (name, label, cls, onClick) => {
@@ -864,9 +865,25 @@ window.startExpenseApp = async () => {
     applyViews();
     renderAll();
   };
+  // Alert actions: "both" (default), "buttons" or "swipe". Stored on this phone only.
+  const ALERT_ACTIONS_KEY = "expenses.alertActions.v1";
+  const alertActions = () => {
+    try { const v = localStorage.getItem(ALERT_ACTIONS_KEY); if (["both", "buttons", "swipe"].includes(v)) return v; } catch (e) { /* use the default */ }
+    return "both";
+  };
   const renderViews = () => {
     const list = $("viewsList");
     list.textContent = "";
+    const actionCard = document.createElement("div");
+    actionCard.className = "view-card";
+    actionCard.innerHTML = '<h3 class="view-group">Alert actions</h3><label class="set-row"><span>Show on each alert</span><select id="alertActionsSel"><option value="both">Buttons and swipe</option><option value="buttons">Buttons only</option><option value="swipe">Swipe only</option></select></label>';
+    const sel = actionCard.querySelector("select");
+    sel.value = alertActions();
+    sel.addEventListener("change", () => {
+      try { localStorage.setItem(ALERT_ACTIONS_KEY, sel.value); } catch (e) { /* ignore */ }
+      smsRender(allAlerts());
+    });
+    list.append(actionCard);
     VIEW_GROUPS.forEach((g) => {
       // One card per tab or menu: its heading, then its switches.
       const card = document.createElement("div");
@@ -1326,9 +1343,42 @@ window.startExpenseApp = async () => {
     }
   };
   // The figures for the chosen month, plus which sections are switched on. Google Sheets lays out only what is on.
+  // Each loan for the month, replayed from its start: balances, EMIs, part payments, interest changes.
+  const loanReportFor = (k) => state.recurring.filter((r) => r.loan).map((r) => {
+    const S = LN.buildSchedule(loanInputFor(r));
+    const monthStart = LN.dateToTs(`${k}-01`);
+    const monthEnd = LN.addMonthsTs(monthStart, 1, 1) - 1;
+    const inMonth = (x) => x.ts >= monthStart && x.ts <= monthEnd;
+    const rows = S.rows.filter(inMonth);
+    const emis = rows.filter((x) => x.kind === "emi");
+    const parts = rows.filter((x) => x.kind === "prepay");
+    const rates = rows.filter((x) => x.kind === "rate");
+    const sumOf = (list, key) => list.reduce((t, x) => t + Number(x[key] || 0), 0);
+    const sinceRows = S.rows.filter((x) => x.kind === "emi" && x.ts <= monthEnd);
+    const sinceInterest = sinceRows.reduce((t, x) => t + Number(x.interest || 0), 0);
+    const close = Math.max(0, LN.r2(LN.outstandingAt(S, monthEnd)));
+    const open = Math.max(0, LN.r2(LN.outstandingAt(S, monthStart - 1)));
+    const events = [
+      ...rates.map((x) => ({ label: `${LN.tsToDate(x.ts)} · interest changes to ${x.rate}% (${x.fixEnd ? "EMI changes" : "tenure changes"})` })),
+      ...parts.map((x) => ({ label: `${LN.tsToDate(x.ts)} · part payment (${x.fixEnd ? "EMI reduced" : "tenure reduced"})`, amount: x.amount })),
+    ];
+    return {
+      name: r.name || "Loan",
+      open,
+      close,
+      emiMonth: LN.r2(sumOf(emis, "emi")),
+      interestMonth: LN.r2(sumOf(emis, "interest")),
+      principalMonth: LN.r2(sumOf(emis, "principal")),
+      partMonth: LN.r2(sumOf(parts, "amount")),
+      interestSince: LN.r2(sinceInterest),
+      repaidSince: LN.r2(Math.max(0, Number(r.loan.principal) - close)),
+      events,
+    };
+  });
   const reportPayload = (k) => {
     const f = reportFigures(k);
     return {
+      loans: loanReportFor(k),
       month: k,
       monthLabel: f.monthLabel,
       generatedAt: new Date().toISOString(),
@@ -1385,8 +1435,8 @@ window.startExpenseApp = async () => {
       const written = await P.Filesystem.writeFile({ path: name, data: b64, directory: "DOCUMENTS", recursive: true });
       writeReady({ name, uri: written.uri, at: Date.now(), seen: false });
       showReady();
-      // Saved to Documents. Sharing is manual: the card's Open button opens the share sheet.
-      setReportStatus("Report ready. Tap Open on the card to share it.");
+      // Saved to Documents. The card's Open button opens the PDF in a viewer.
+      setReportStatus("Report ready. Tap Open on the card to open it.");
       if (document.hidden && window.Reminders && Reminders.showReportReady) {
         try { Reminders.showReportReady(name); } catch (e) { /* no notification */ }
       }
@@ -1515,6 +1565,9 @@ window.startExpenseApp = async () => {
   // ---- Tabs ----
   const tabs = ["month", "recurring", "history", "balances", "owed", "pivot"];
   const showTab = (name) => {
+    // A card ledger or loan screen belongs to the Balances tab. Close it so it can't stay on screen under another tab.
+    $("v-ledger").hidden = true;
+    $("v-loan").hidden = true;
     tabs.forEach((t) => {
       $("t-" + t).setAttribute("aria-selected", String(t === name));
       $("v-" + t).hidden = t !== name;
@@ -1543,7 +1596,7 @@ window.startExpenseApp = async () => {
       if (e.touches.length !== 1) { g = null; return; }
       const p = e.touches[0];
       if (p.clientX < EDGE || p.clientX > window.innerWidth - EDGE) return;
-      if (e.target.closest("input, textarea, select, [contenteditable]") || scrollsSideways(e.target)) return;
+      if (e.target.closest("input, textarea, select, [contenteditable], #smsMonthList li, .rb-card") || scrollsSideways(e.target)) return;
       if (document.querySelector(".float:not([hidden])")) return;
       g = { x: p.clientX, y: p.clientY, dx: 0, axis: null, el: $("v-" + current()) };
     }, { passive: true });
@@ -1773,6 +1826,8 @@ window.startExpenseApp = async () => {
     // The Profile name form closes first. Settings underneath stays open.
     const who = $("whoBox");
     if (who && !who.hidden && window.readWho()) { who.hidden = true; return true; }
+    // The loan schedule closes back to Balances.
+    if (!$("v-loan").hidden) { closeLoanDetail(); return true; }
     // Recurring tab: back closes the add-recurring form first.
     if (!$("v-recurring").hidden && !$("recPanel").hidden) { setRecOpen(false); return true; }
     // This month shows one form at a time. Back closes that form first; the app leaves only when none is open.
@@ -2175,6 +2230,9 @@ window.startExpenseApp = async () => {
     el.name.value = "";
     el.amount.value = "";
     el.note.value = "";
+    $("loanPartPrin").value = "";
+    $("loanPartSel").value = "";
+    $("loanPartMode").value = "";
     el.txnId.value = "";
     el.merchant.value = "";
     syncAddDate();
@@ -2395,7 +2453,9 @@ window.startExpenseApp = async () => {
       const sub = document.createElement("div");
       sub.className = "sub";
       const paid = owedPaid(d.id);
-      sub.textContent = `from a ${money(d.bill)} bill on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`;
+      sub.textContent = d.mode === "loan"
+        ? `lent on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`
+        : `from a ${money(d.bill)} bill on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`;
       main.append(nm, sub);
       const rec = button("Record repayment", "ghost");
       rec.addEventListener("click", () => {
@@ -2413,6 +2473,22 @@ window.startExpenseApp = async () => {
       list.append(li);
     });
   };
+  // Friend loans (slice 7): a person and the amount lent. No schedule; repayments use Record repayment.
+  $("owedAddBtn").addEventListener("click", () => {
+    const name = $("owedAddName").value.trim();
+    const amount = parseAmount($("owedAddAmt").value);
+    const date = $("owedAddDate").value || localDate();
+    if (!name) return setStatus("Enter the friend's name.", true);
+    if (amount === null || amount <= 0) return setStatus("Enter the amount lent, above 0.", true);
+    const id = "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    db.setOwed(id, { name, amount, bill: amount, date, sourceId: null, mode: "loan", value: null, removed: false });
+    $("owedAddName").value = "";
+    $("owedAddAmt").value = "";
+    $("owedAddDate").value = "";
+    $("owedAddBtn").closest("details").open = false;
+    setStatus(`${name} added to owed to me.`);
+    renderOwed();
+  });
   const resetOwed = () => {
     pplClear();
     $("owedBox").hidden = true;
@@ -2701,7 +2777,7 @@ $("expDelete").hidden = false;
     if (open) recForm.elements.name.focus();
   };
   $("recToggle").addEventListener("click", () => {
-    if (recPanel.hidden) resetRec();
+    if (recPanel.hidden) { resetRec(); refreshHowPickers(); }
     setRecOpen(recPanel.hidden);
   });
 
@@ -2784,6 +2860,12 @@ $("expDelete").hidden = false;
         eventId: el.event.value || null,
         merchant: el.merchant.value.trim(),
       };
+      // A loan EMI: the interest is the schedule's; the rest of what is paid reduces the principal.
+      const lr = loanRowFor(x);
+      if (lr) {
+        if (amount < lr.row.interest) return setStatus(`The amount is less than the interest of ${money(lr.row.interest)}.`, true);
+        Object.assign(fields, { loanId: lr.r.id, loanNo: lr.row.no, loanInterest: lr.row.interest, loanPrincipal: LN.r2(amount - lr.row.interest) });
+      }
     }
     // The device that marked it paid is recorded, so the monthly report can show who paid it.
     const patch = { amount, ...fields, date, note: el.note.value.trim(), status: "paid", by: window.myTag() };
@@ -2891,6 +2973,12 @@ $("expDelete").hidden = false;
     merchant.value = x.merchant || "";
     note.value = x.note || "";
 
+    const lr = loanRowFor(x);
+    const loanNote = document.createElement("p");
+    loanNote.className = "note wide";
+    loanNote.hidden = true;
+    if (false) loanNote.textContent = `Loan EMI ${lr.row.no} of ${lr.r.loan.months}: interest ${money(lr.row.interest)}, principal ${money(lr.row.principal)} (from the schedule). Only the principal reduces the loan.`;
+
     const acts = document.createElement("div");
     acts.className = "acts";
     const skip = button("Skip this month", "ghost");
@@ -2913,6 +3001,7 @@ $("expDelete").hidden = false;
       splitBox,
       Object.assign(labelled("Merchant (shop, app or person)", merchant), { className: "wide" }),
       Object.assign(labelled("Note (e.g. brand or reference)", note), { className: "wide" }),
+      loanNote,
       acts
     );
     f.addEventListener("submit", (ev) => { ev.preventDefault(); markPaid(x, f); });
@@ -3253,6 +3342,45 @@ $("expDelete").hidden = false;
     const out = {}; c.captures.forEach((name, i) => { out[name] = m[i + 1]; }); return out;
   }
 
+  // Bank balance alerts, e.g. "Available Bal in <bank> A/c XX<last 4> as on yesterday:<date> is INR <amount>."
+  const BAL_MONTHS = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+  const balDate = (s) => {
+    const m = String(s || "").match(/(\d{1,2})-([A-Za-z]{3})-(\d{2,4})/);
+    const mo = m ? BAL_MONTHS[m[2].toUpperCase()] : 0;
+    if (!mo) return null;
+    const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    return `${y}-${String(mo).padStart(2, "0")}-${String(m[1]).padStart(2, "0")}`;
+  };
+  // Any bank wording: the message names the last 4 digits of an account already in Accounts, says "bal",
+  // and has an "as on" date and an amount. Used when no built-in or saved rule reads the message.
+  function balanceByAccount(text) {
+    if (!/bal/i.test(text)) return null;
+    const accs = state.payments.filter((a) => a.kind === "account" && (a.type === "bank" || a.type === "cash") && a.last4 && !a.closed);
+    const acc = accs.find((a) => new RegExp(`(?:XX|x{2}|\\*{2}|ending |a\\/c |acct? )\\D{0,6}${a.last4}\\b`, "i").test(text));
+    if (!acc) return null;
+    const dt = text.match(/\bas on\s+(?:yesterday:?\s*)?(\d{1,2}-[A-Za-z]{3}-\d{2,4})/i);
+    const amt = text.match(/bal[^.]*?(?:INR|Rs\.?)\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+    if (!dt || !amt) return null;
+    return { last4: acc.last4, asOf: balDate(dt[1]), amount: amt[1] };
+  }
+  function parseBalance(text) {
+    const sms = text.match(/Avail(?:able)?\s+Bal\b.*?\bA\/c\s+XX(\d{4})\b.*?\bas on (?:yesterday:?\s*)?(\d{1,2}-[A-Za-z]{3}-\d{2,4})\s+is\s+(?:INR|Rs\.?)\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d{1,2})?)/i);
+    const mail = text.match(/balance in your account ending XX(\d{4}) is\s+(?:INR|Rs\.?)\s*(?:INR|Rs\.?)?\s*([\d,]+(?:\.\d{1,2})?)\s+as on\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/i);
+    let m = sms ? { last4: sms[1], asOf: balDate(sms[2]), amount: sms[3] } : mail ? { last4: mail[1], asOf: balDate(mail[3]), amount: mail[2] } : null;
+    if (!m) m = balanceByAccount(text);
+    if (!m || !m.asOf) return null;
+    const amount = toAmount(m.amount);
+    return amount ? { kind: "balance", last4: m.last4, amount, asOf: m.asOf, raw: text } : null;
+  }
+  // Keeps the newest bank-reported balance on the matching bank or cash account.
+  function storeBankRead(b) {
+    const acc = state.payments.find((a) => a.kind === "account" && (a.type === "bank" || a.type === "cash") && a.last4 === b.last4 && !a.closed);
+    if (!acc) return;
+    const old = acc.bankCheck;
+    if (old && old.asOf >= b.asOf) return;
+    write(() => payCol.doc(acc.id).update({ bankCheck: { asOf: b.asOf, amount: b.amount, at: Date.now() } }), "Could not save the bank balance.");
+  }
+
   // Balance notices and other non-transaction text are recognised and skipped.
   const NOT_A_TRANSACTION = /Avail(?:able)?\s+Bal|A\/C Bal|OTP|one.?time password/i;
   // Wording that means money moved. A message with this but no rule is kept as "unknown" so it can be reviewed.
@@ -3265,11 +3393,21 @@ $("expDelete").hidden = false;
     for (const r of smsRules) {
       const v = matchRule(r, text);
       if (!v) continue;
+      if (r.kind === "balance") {
+        const bAmount = toAmount(v.amount);
+        const bAsOf = smsDate(v.date);
+        if (!bAmount || !bAsOf || !v.last4) return null;
+        return { kind: "balance", last4: v.last4, amount: bAmount, asOf: bAsOf, raw: text };
+      }
       const f = { amount: toAmount(v.amount), bank: r.bank || null, last4: v.last4 || null, merchant: (v.merchant || "").trim() || null, date: smsDate(v.date), ref: v.ref || null, payee: null, way: wayName(v.way) };
       if (!f.date && fallbackDate) f.date = fallbackDate;
       if (!f.amount || !f.date) return null; // matched but unusable: leave it out rather than guess
       return { kind: r.kind || "debit", ...f, raw: text };
     }
+    const bal = parseBalance(text);
+    if (bal) return bal;
+    if (/OTP|one.?time password/i.test(text)) return { kind: "skip", reason: "OTP", raw: text };
+    if (/Avail(?:able)?\s+Bal|A\/C Bal|balance/i.test(text)) return { kind: "unknown", balance: true, raw: text };
     if (NOT_A_TRANSACTION.test(text)) return { kind: "skip", reason: "balance or notice", raw: text };
     if (MONEY_WORDS.test(text)) return { kind: "unknown", raw: text };
     return null;
@@ -3287,7 +3425,7 @@ $("expDelete").hidden = false;
       if (!v) return null;
       return { amount: toAmount(v.amount), last4: v.last4 || null, merchant: (v.merchant || "").trim() || null, date: smsDate(v.date), ref: v.ref || null, way: wayName(v.way) };
     }
-    return { parseSms, smsKey, setRules, testTemplate };
+    return { parseSms, smsKey, setRules, testTemplate, storeBankRead };
   })();
 
   const SMS_SEEN_KEY = "expenses.sms.seen.v1";
@@ -3397,6 +3535,34 @@ $("expDelete").hidden = false;
     });
     return wrap;
   };
+  // Swipe right to edit, swipe left to ignore. A short drag is treated as a tap.
+  const attachSwipe = (li, onRight, onLeft) => {
+    let x0 = null;
+    let dx = 0;
+    li.addEventListener("pointerdown", (e) => {
+      if (e.target.closest(".actions") || e.button > 0) return;
+      x0 = e.clientX; dx = 0;
+      li.style.transition = "none";
+    });
+    li.addEventListener("pointermove", (e) => {
+      if (x0 == null) return;
+      dx = e.clientX - x0;
+      li.style.transform = `translateX(${Math.max(-140, Math.min(140, dx))}px)`;
+      li.dataset.hint = dx > 40 ? "edit" : dx < -40 ? "ignore" : "";
+    });
+    const end = () => {
+      if (x0 == null) return;
+      const d = dx;
+      x0 = null;
+      li.style.transition = "transform .2s";
+      li.style.transform = "";
+      li.dataset.hint = "";
+      if (d > 90) onRight();
+      else if (d < -90) onLeft();
+    };
+    li.addEventListener("pointerup", end);
+    li.addEventListener("pointercancel", end);
+  };
   const smsRender = (items) => {
     const list = $("smsMonthList");
     list.textContent = "";
@@ -3426,13 +3592,18 @@ $("expDelete").hidden = false;
         tag.textContent = hits.length === 1 ? `Recurring · ${hits[0].name}` : "Recurring";
         main.append(tag);
       }
+      const editAlert = () => smsMark(item);
+      const ignoreAlert = () => { if (item.gmailId) gmailSetStatus(item.gmailId, "discarded"); if (item.key.startsWith("g:")) gmailSetStatus(item.key.slice(2), "discarded"); else smsDone(item.key); li.remove(); smsCards.delete(item.key); renderSmsCount(); };
+      const mode = alertActions();
       const acts = document.createElement("div");
       acts.className = "actions";
       acts.append(
-        iconBtn("plus", "Make entry", "", () => smsMark(item)),
-        iconBtn("x", "Ignore", "x-ignore", () => { if (item.gmailId) gmailSetStatus(item.gmailId, "discarded"); if (item.key.startsWith("g:")) gmailSetStatus(item.key.slice(2), "discarded"); else smsDone(item.key); li.remove(); smsCards.delete(item.key); renderSmsCount(); })
+        iconBtn("plus", "Make entry", "", editAlert),
+        iconBtn("x", "Ignore", "x-ignore", ignoreAlert)
       );
-      li.append(main, sourceBadges(item), acts);
+      li.append(main, sourceBadges(item));
+      if (mode !== "swipe") li.append(acts);
+      if (mode !== "buttons") attachSwipe(li, editAlert, ignoreAlert);
       li.addEventListener("click", (e) => { if (!e.target.closest(".actions")) li.classList.toggle("touched"); });
       list.append(li);
       smsCards.set(item.key, li);
@@ -3816,6 +3987,7 @@ $("expDelete").hidden = false;
     if (!ruleItem) return;
     const tpl = $("ruleTemplate").value.trim();
     if (!tpl.includes("{amount}") || !tpl.includes("{date}")) return setRuleStatus("Mark the amount and the date first.");
+    if ($("ruleKind").value === "balance" && !tpl.includes("{last4}")) return setRuleStatus("For a bank balance rule, mark the last 4 digits of the account.");
     if (!ruleCheck()) return setRuleStatus("The template does not read this message yet.");
     const isGmail = ruleItem.source === "gmail";
     const sender = isGmail ? $("ruleSender").value.trim() : "";
@@ -3896,6 +4068,7 @@ $("expDelete").hidden = false;
     const when = (t) => t ? new Date(t).toLocaleString("en-IN") : "never";
     gmailDebugLine("Debug Gmail: mode " + getEntrySource() + ". Gmail chosen on this phone: " + (gmailWanted() ? "yes" : "no") + ". Sheet copy refreshed: " + (db.lastError ? "failed, " + db.lastError : when(db.lastSync)) + (db.pending ? ". Changes still waiting to send: " + db.pending : "") + ". Alerts in copy: " + copy.length + ", pending " + pending + ", shown " + shown + ", hidden as saved or discarded " + Math.max(0, pending - shown) + ". Start date: " + (start && start.value ? start.value : "built-in default") + ". Last Gmail check in sheet (" + (note ? when(note.at ? Date.parse(note.at) : 0) : "never") + "): " + (note ? note.note : "no check recorded yet") + "");
   };
+  let smsDebugExtra = "";
   const smsCheck = () => {
     const bridge = smsBridge();
     if (!bridge || !smsOn() || !bridge.hasPermission()) {
@@ -3905,8 +4078,12 @@ $("expDelete").hidden = false;
     // Alerts that arrived while the app was closed come from the queue; the inbox read covers the rest.
     // Both return the same shape, and duplicates are dropped by key below.
     let rows = [];
-    try { rows = typeof bridge.drainQueue === "function" ? JSON.parse(bridge.drainQueue() || "[]") : []; } catch (e) { rows = []; }
-    try { rows = rows.concat(JSON.parse(bridge.readSince(smsLast()) || "[]")); } catch (e) { /* keep the queued rows */ }
+    const readFrom = smsLast();
+    let queued = 0;
+    try { rows = typeof bridge.drainQueue === "function" ? JSON.parse(bridge.drainQueue() || "[]") : []; queued = rows.length; } catch (e) { rows = []; }
+    let inbox = "not read";
+    try { const got = JSON.parse(bridge.readSince(readFrom) || "[]"); inbox = String(got.length); rows = rows.concat(got); } catch (e) { inbox = "error: " + ((e && e.message) || "unknown"); }
+    smsDebugExtra = "Read since " + new Date(readFrom).toLocaleString("en-IN") + ". Queued while closed: " + queued + ". Inbox returned: " + inbox + ".";
     const floor = smsFloor();
     // An alert already saved as an entry (same reference, or same amount, date and direction) is not shown again.
     const savedNow = db.savedEntries();
@@ -3918,12 +4095,14 @@ $("expDelete").hidden = false;
     let newest = smsLast();
     SmsParse.setRules(db.parserRules());
     const dbg = { rules: (db.parserRules() || []).filter((r) => ["sms", "both"].includes(String(r.source || "").toLowerCase()) && String(r.enabled || "").toLowerCase() === "yes").length, old: 0, none: 0, skipped: 0, unknown: 0, dup: 0 };
+    const balanceReads = [];
     rows.forEach((row) => {
       newest = Math.max(newest, Number(row.date) || 0);
       if ((Number(row.date) || 0) < floor) { dbg.old += 1; return; } // before the start date the user chose
       const p = SmsParse.parseSms(row.body, isoOf(row.date));
       if (p && p.kind === "unknown") { dbg.unknown += 1; noteUnknown(row); return; }
       if (!p) { dbg.none += 1; return; }
+      if (p.kind === "balance") { balanceReads.push(p); return; }
       if (p.kind === "skip") { dbg.skipped += 1; return; }
       const key = SmsParse.smsKey(p);
       noteSource(row.body, p, key);
@@ -3934,7 +4113,8 @@ $("expDelete").hidden = false;
       added += 1;
     });
     smsSetLast(newest);
-    smsDebugLine("Debug: phone sent " + rows.length + " message(s). SMS rules loaded: " + dbg.rules + ". Before start date: " + dbg.old + ". No rule matched: " + dbg.none + ". Balance or OTP: " + dbg.skipped + ". Unknown money message: " + dbg.unknown + ". Already had: " + dbg.dup + ". New: " + added + ". Latest message: " + (newest ? new Date(newest).toLocaleString("en-IN") : "none") + ".");
+    balanceReads.forEach((b) => { try { SmsParse.storeBankRead(b); } catch (e) { /* a bank balance that cannot be saved must not stop the sync */ } });
+    smsDebugLine(smsDebugExtra + " Debug: phone sent " + rows.length + " message(s). SMS rules loaded: " + dbg.rules + ". Before start date: " + dbg.old + ". No rule matched: " + dbg.none + ". Balance or OTP: " + dbg.skipped + ". Unknown money message: " + dbg.unknown + ". Already had: " + dbg.dup + ". New: " + added + ". Latest message: " + (newest ? new Date(newest).toLocaleString("en-IN") : "none") + ".");
     smsSetPending(pending);
     smsRender(allAlerts());
     renderUnknown();
@@ -4097,6 +4277,96 @@ $("expDelete").hidden = false;
     if (b && !b.hasPermission()) b.requestPermission();
   });
   window.addEventListener("smsPermission", () => { renderSmsPanel(); smsCheck(); });
+  // ---- Read balances: reads only the bank balance messages from the start date, and checks each against the app. ----
+  const escHtml = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const readBalances = () => {
+    const box = $("balReadBox");
+    box.hidden = false;
+    const bridge = smsBridge();
+    if (!bridge || !smsOn() || !bridge.hasPermission()) {
+      box.innerHTML = `<p class="note">Cannot read messages: ${!bridge ? "no phone SMS bridge" : !smsOn() ? "SMS reading is off" : "SMS permission is not granted"}.</p>`;
+      return;
+    }
+    const from = smsFloor();
+    let rows = [];
+    try { rows = JSON.parse(bridge.readSince(from - 1) || "[]"); } catch (e) {
+      box.innerHTML = `<p class="note">Could not read the messages: ${escHtml((e && e.message) || "unknown error")}</p>`;
+      return;
+    }
+    const found = [];
+    const unread = [];
+    rows.forEach((row) => {
+      const body = String(row.body || "");
+      try {
+        const p = SmsParse.parseSms(body, isoOf(row.date));
+        if (p && p.kind === "balance") { found.push(p); return; }
+      } catch (e) { /* counted below as not understood */ }
+      if (/bal/i.test(body)) unread.push(body.replace(/\s+/g, " ").slice(0, 140));
+    });
+    found.forEach((b) => { try { SmsParse.storeBankRead(b); } catch (e) { /* shown below anyway */ } });
+    const accountFor = (last4) => accountsOf().find((a) => a.last4 === last4 && (a.type === "bank" || a.type === "cash") && !a.closed) || null;
+    // Only readings on or after each account's balance date count. Older ones are ignored.
+    const groups = new Map();
+    let shown = 0;
+    found.forEach((b) => {
+      const a = accountFor(b.last4);
+      if (a && a.asOf && b.asOf < a.asOf) return;
+      const key = a ? a.id : "unmatched";
+      if (!groups.has(key)) groups.set(key, { a, list: [] });
+      groups.get(key).list.push(b);
+      shown += 1;
+    });
+    const line = (a, b) => {
+      if (!a) return `No account with last 4 digits ${escHtml(b.last4)}. Bank said ${money(b.amount)} as on ${b.asOf}.`;
+      const ours = balanceOn(a, b.asOf);
+      const diff = Math.round((b.amount - ours) * 100) / 100;
+      const same = Math.abs(diff) < 1;
+      return `Bank ${money(b.amount)} as on ${b.asOf} · ours ${money(ours)} · <span class="${same ? "" : "rb-off"}">${same ? "matches" : "differs by " + money(Math.abs(diff))}</span>`;
+    };
+    // One stacked card per account: latest reading on top, older readings behind the expand.
+    const cards = [...groups.values()].map(({ a, list }) => {
+      const sorted = list.slice().sort((x, y) => y.asOf.localeCompare(x.asOf));
+      const title = a ? escHtml(a.name) : "Unmatched accounts";
+      const older = sorted.slice(1);
+      return `<details class="rb-card"><summary><strong>${title}</strong><div>${line(a, sorted[0])}</div>`
+        + (older.length ? `<div class="note">${older.length} older reading${older.length === 1 ? "" : "s"}, tap to see</div>` : "")
+        + `</summary>${older.map((o) => `<div class="rb-old">${line(a, o)}</div>`).join("")}</details>`;
+    }).join("");
+    const unreadHtml = unread.length
+      ? `<details class="rb-card"><summary><strong>${unread.length} message${unread.length === 1 ? "" : "s"} not understood yet</strong><div class="note">Make a rule from these in the review list</div></summary>${unread.slice(0, 20).map((t) => `<div class="rb-old">${escHtml(t)}</div>`).join("")}</details>`
+      : "";
+    box.innerHTML = `<p class="note">Checked ${rows.length} message(s) since ${new Date(from).toLocaleDateString("en-IN")}. Balance readings from each account's balance date: ${shown}.</p>`
+      + (cards || `<p class="note">No balance messages found in this period.</p>`)
+      + unreadHtml;
+    renderBalances();
+  };
+  $("balReadBtn").addEventListener("click", readBalances);
+
+  // Brings back ignored alerts from a chosen date (blank means the start date). Entries already saved are still skipped.
+  const restoreIgnored = () => {
+    const day = $("restoreFrom").value || smsStartDate();
+    // SMS: forget what was ignored, then read again from that date.
+    try { localStorage.setItem(SMS_SEEN_KEY, "[]"); } catch (e) { /* ignore */ }
+    smsSetLast(new Date(`${day}T00:00`).getTime() - 1);
+    // Email alerts from that date that were ignored go back to pending, here and in the sheet.
+    const dismissed = gmailDismissed();
+    let gm = 0;
+    db.gmailAlerts()
+      .filter((a) => (a.status === "discarded" || dismissed.has(a.id)) && String(a.date || "") >= day)
+      .forEach((a) => { db.setAlertStatus(a.id, "pending"); dismissed.delete(a.id); gm += 1; });
+    try { localStorage.setItem(GMAIL_DISMISS_KEY, JSON.stringify([...dismissed])); } catch (e) { /* ignore */ }
+    smsCheck();
+    if (window.__redrawAlerts) window.__redrawAlerts();
+    $("restoreNote").textContent = `Restored from ${day}. Email alerts back to pending: ${gm}. SMS read again from that date. Entries already saved are skipped.`;
+  };
+  $("smsRestore").addEventListener("click", restoreIgnored);
+  // Moves the read point back to the start date, so messages from before the last read are read again.
+  // Messages already listed or saved are still skipped, so nothing is added twice.
+  $("smsReread").addEventListener("click", () => {
+    smsSetLast(smsFloor() - 1);
+    renderSmsPanel();
+    smsCheck();
+  });
   $("smsRefresh").addEventListener("click", () => {
     renderSmsPanel();
     renderUnknown();
@@ -4118,6 +4388,22 @@ $("expDelete").hidden = false;
   document.addEventListener("visibilitychange", () => { if (!document.hidden) smsAutoCheck(); });
   $("t-month").addEventListener("click", smsAutoCheck);
 
+  // Loan part payments (slice 5): shown when the category is Loans > Part payment.
+  // The Part payment category under Loans and EMI, whichever id it has.
+  const isLoanPartCat = (id) => { const c = cat(id); return !!c && c.parentId === "c-loans" && c.name === "Part payment"; };
+  const syncLoanPart = () => {
+    const isPart = isLoanPartCat(catFrom(addForm.elements));
+    const box = $("loanPartBox");
+    box.hidden = !isPart;
+    if (!isPart) return;
+    const sel = $("loanPartSel");
+    const keep = sel.value;
+    sel.textContent = "";
+    sel.append(new Option("No loan (an ordinary expense)", ""));
+    state.recurring.filter((r) => r.loan).forEach((r) => sel.append(new Option(`${r.name} · balance ${money(loanBalance(r))}`, r.id)));
+    sel.value = keep;
+  };
+  $("addCat").addEventListener("change", syncLoanPart);
   $("addForm").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const el = addForm.elements;
@@ -4155,6 +4441,18 @@ $("expDelete").hidden = false;
       dueDay: null,
       createdAt: Date.now(),
     };
+    // A part payment on a loan: the principal part reduces that loan (slice 5).
+    if (!$("loanPartBox").hidden && $("loanPartSel").value) {
+      const loanRec = state.recurring.find((r) => r.id === $("loanPartSel").value && r.loan);
+      const prin = parseAmount($("loanPartPrin").value);
+      if (!loanRec) return setStatus("That loan is no longer there.", true);
+      if (prin === null || prin <= 0) return setStatus("Enter the principal this payment reduces.", true);
+      if (prin > amount) return setStatus("The principal can't be more than the amount paid.", true);
+      if (prin > loanBalance(loanRec) + 0.005) return setStatus(`The principal is more than the loan's balance of ${money(loanBalance(loanRec))}.`, true);
+      const mode = $("loanPartMode").value;
+      if (!mode) return setStatus("Pick whether to reduce the EMI or the tenure.", true);
+      Object.assign(data, { loanId: loanRec.id, loanPrincipal: prin, loanFixEnd: mode === "emi" });
+    }
     const dueId = !editingExpId && smsMarkKey && !$("smsDueBox").hidden ? $("smsDueSel").value : "";
     const dueX = dueId ? state.expenses.find((x) => x.id === dueId) : null;
     const rememberFor = dueX && !$("smsRememberBox").hidden && $("smsRemember").checked ? dueX.recurringId : null;
@@ -4278,6 +4576,322 @@ $("expDelete").hidden = false;
     for (const x of future) await write(() => expCol.doc(x.id).delete(), "Some unpaid months could not be removed.");
   };
 
+  // ---- Loans in the recurring list (slice 3) ----
+  let rateOpenId = null;
+  let loanDetailId = null;
+  // The engine's input for a stored loan, including rate changes made since and paid part payments.
+  const loanInputFor = (r) => {
+    const prepays = state.expenses
+      .filter((x) => x.loanId === r.id && x.status === "paid" && !x.loanNo && Number(x.loanPrincipal) > 0)
+      .map((x) => ({ kind: "prepay", ts: LN.dateToTs(x.date), amount: Number(x.loanPrincipal), fixEnd: x.loanFixEnd === true }));
+    const base = loanInput(r.loan);
+    return { ...base, events: [...base.events, ...prepays] };
+  };
+  const loanInput = (L) => ({
+    principal: L.principal,
+    openTs: LN.dateToTs(L.start),
+    rate: L.rate,
+    firstTs: LN.dateToTs(L.first),
+    months: L.months,
+    emi: L.emi || null,
+    rounding: L.rounding || "paise",
+    events: L.events || [],
+  });
+  // Principal repaid = the principal part of every paid entry tagged with this loan (EMIs and part payments).
+  const loanPaidRow = (r, no) => state.expenses.some((x) => x.loanId === r.id && x.loanNo === no && x.status === "paid");
+  const loanPaidPrincipal = (r) => state.expenses.filter((x) => x.loanId === r.id && x.status === "paid").reduce((s, x) => s + Number(x.loanPrincipal || 0), 0);
+  // The balance is the schedule replayed from the loan's start: EMIs, interest changes, part payments (manual and from the Month tab).
+  const loanBalance = (r) => Math.max(0, LN.r2(LN.outstandingAt(LN.buildSchedule(loanInputFor(r)), LN.dateToTs(localDate()))));
+  // The rate in force today.
+  const currentRate = (r) => {
+    const today = LN.dateToTs(localDate());
+    const rates = (r.loan.events || []).filter((e) => e.kind === "rate" && e.ts <= today).sort((a, b) => a.ts - b.ts);
+    return rates.length ? rates[rates.length - 1].rate : r.loan.rate;
+  };
+  const newTxId = () => "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  // A part payment typed as a transaction (not from the Month tab): it is in the loan's own list.
+  const isManualTx = (r, row) => (r.loan.events || []).some((e) => e.kind === row.kind && e.ts === row.ts && (row.kind === "rate" || Math.abs(Number(e.amount) - row.amount) < 0.005));
+  // The balance from paid entries; the next EMI from the schedule.
+  const loanStatus = (r) => {
+    const S = LN.buildSchedule(loanInputFor(r));
+    const today = LN.dateToTs(localDate());
+    const next = S.rows.find((x) => x.kind === "emi" && x.ts >= LN.dateToTs(localDate()));
+    return {
+      balance: loanBalance(r),
+      nextEmi: next ? next.emi : 0,
+      nextDate: next ? LN.tsToDate(next.ts) : null,
+    };
+  };
+  // The schedule row (EMI number, interest, principal) for a due recurring entry of a loan, or null.
+  const loanRowFor = (x) => {
+    if (!x.recurringId) return null;
+    const r = state.recurring.find((q) => q.id === x.recurringId);
+    if (!r || !r.loan) return null;
+    const S = LN.buildSchedule(loanInputFor(r));
+    const row = S.rows.find((y) => y.kind === "emi" && LN.tsToDate(y.ts).slice(0, 7) === x.month);
+    return row ? { r, row } : null;
+  };
+  // Stored as a rate event. fixEnd true keeps the end date and the EMI changes; false keeps the EMI.
+  // ---- Balances: loan cards and the loan details screen ----
+  const loanCardsRender = () => {
+    const box = $("loanBalList");
+    box.textContent = "";
+    const loans = state.recurring.filter((r) => r.loan);
+    loans.forEach((r) => {
+      const st = loanStatus(r);
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "loan-card";
+      const head = document.createElement("strong");
+      head.textContent = r.name || "Loan";
+      const bal = document.createElement("div");
+      bal.textContent = `Balance now ${money(st.balance)} of ${money(r.loan.principal)}`;
+      const next = document.createElement("div");
+      next.textContent = st.nextDate ? `Next EMI ${money(st.nextEmi)} on ${st.nextDate}` : "Fully repaid";
+      card.append(head, bal, next);
+      card.addEventListener("click", () => openLoanDetail(r.id));
+      box.append(card);
+    });
+    box.hidden = loans.length === 0;
+  };
+  const openLoanDetail = (id) => {
+    loanDetailId = id;
+    $("v-balances").hidden = true;
+    $("v-loan").hidden = false;
+    renderLoanDetail();
+  };
+  const closeLoanDetail = () => {
+    loanDetailId = null;
+    $("v-loan").hidden = true;
+    $("v-balances").hidden = false;
+    renderBalances();
+  };
+  // The schedule rows of a loan, with whether each EMI is paid.
+  const loanTableRows = (r) => {
+    const S = LN.buildSchedule(loanInputFor(r));
+    return { S, rows: S.rows.map((row) => ({ row, paid: row.kind === "emi" ? loanPaidRow(r, row.no) : null })) };
+  };
+
+  // Update transactions: an interest change or a part payment, dated (past dates are allowed).
+  const txForm = (r) => {
+    const box = document.createElement("div");
+    box.className = "loan-edit";
+    const type = document.createElement("select");
+    type.append(new Option("Interest change", "rate"), new Option("Part payment", "prepay"));
+    const dateIn = document.createElement("input");
+    dateIn.type = "date";
+    dateIn.value = localDate();
+    const valLbl = document.createElement("label");
+    valLbl.textContent = "New rate (% a year)";
+    const valIn = document.createElement("input");
+    valIn.type = "number"; valIn.step = "0.01"; valIn.inputMode = "decimal";
+    valIn.value = currentRate(r);
+    const mode = document.createElement("select");
+    mode.append(new Option("Pick one", ""), new Option("EMI changes, end date kept", "end"), new Option("EMI kept, tenure changes", "tenure"));
+    type.addEventListener("change", () => {
+      const part = type.value === "prepay";
+      valLbl.textContent = part ? "Principal paid (₹)" : "New rate (% a year)";
+      valIn.value = part ? "" : String(currentRate(r));
+    });
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.className = "primary";
+    ok.textContent = "Save transaction";
+    ok.addEventListener("click", () => saveTx(r, type.value, dateIn.value, parseAmount(valIn.value), mode.value));
+    box.append(
+      Object.assign(document.createElement("label"), { textContent: "Type" }), type,
+      Object.assign(document.createElement("label"), { textContent: "Date" }), dateIn,
+      valLbl, valIn, mode, ok
+    );
+    return box;
+  };
+  const saveTx = async (r, kind, date, value, mode) => {
+    if (!date) return setStatus("Pick the date.", true);
+    if (!(LN.dateToTs(date) > LN.dateToTs(r.loan.start))) return setStatus("The date must be after the loan date.", true);
+    if (kind === "rate" && (value === null || value < 0 || value >= 100)) return setStatus("Enter the new rate.", true);
+    if (kind === "prepay" && (value === null || value <= 0)) return setStatus("Enter the principal paid.", true);
+    if (!mode) return setStatus("Pick whether the EMI or the tenure changes.", true);
+    const ev = kind === "rate"
+      ? { kind, ts: LN.dateToTs(date), rate: value, fixEnd: mode === "end", manual: true, id: newTxId() }
+      : { kind, ts: LN.dateToTs(date), amount: value, fixEnd: mode === "end", manual: true, id: newTxId() };
+    const loan = { ...r.loan, events: [...(r.loan.events || []), ev] };
+    const S = LN.buildSchedule(loanInputFor({ ...r, loan }));
+    if (S.notes.some((n) => /more than the balance/.test(n))) return setStatus("That part payment is more than the loan's balance on that date.", true);
+    const ok = await write(() => recCol.doc(r.id).update({ loan }), "Could not save the transaction.");
+    if (ok === null) return;
+    r.loan = loan;
+    rateOpenId = null;
+    syncLoanEmis();
+    renderAll();
+    renderBalances();
+    if (loanDetailId) renderLoanDetail();
+    setStatus("Transaction saved.");
+  };
+  // Removes a manual transaction (an interest change or a typed part payment) from the loan's list.
+  const removeTx = async (r, kind, ts, amount) => {
+    const events = r.loan.events || [];
+    const idx = events.findIndex((e) => e.kind === kind && e.ts === ts && (kind === "rate" || Math.abs(Number(e.amount) - amount) < 0.005));
+    if (idx < 0) return;
+    const loan = { ...r.loan, events: events.filter((_, i) => i !== idx) };
+    const ok = await write(() => recCol.doc(r.id).update({ loan }), "Could not remove the transaction.");
+    if (ok === null) return;
+    r.loan = loan;
+    syncLoanEmis();
+    renderAll();
+    renderBalances();
+    if (loanDetailId) renderLoanDetail();
+  };
+  const removePartPayment = async (x) => {
+    const ok = await write(() => expCol.doc(x.id).delete(), "Could not remove the part payment.");
+    if (ok === null) return;
+    state.expenses = state.expenses.filter((y) => y.id !== x.id);
+    syncLoanEmis();
+    renderAll();
+    renderBalances();
+    renderLoanDetail();
+  };
+  const renderLoanDetail = () => {
+    const r = state.recurring.find((x) => x.id === loanDetailId && x.loan);
+    if (!r) return closeLoanDetail();
+    const { S, rows } = loanTableRows(r);
+    const st = loanStatus(r);
+    const interestPaid = LN.r2(LN.buildSchedule(loanInputFor(r)).rows.filter((x) => x.kind === "emi" && x.ts < LN.dateToTs(localDate())).reduce((a, x) => a + x.interest, 0));
+    $("loanTitle").textContent = r.name || "Loan";
+    $("loanPrin").textContent = money(r.loan.principal);
+    $("loanRepaid").textContent = money(LN.r2(r.loan.principal - loanBalance(r)));
+    $("loanNowBal").textContent = money(st.balance);
+    $("loanIntPaid").textContent = money(interestPaid);
+    $("loanMeta").textContent = `${r.loan.rate}% a year · ${r.loan.months} months · first EMI ${LN.tsToDate(LN.dateToTs(r.loan.first))} · rounding ${r.loan.rounding || "paise"}`;
+    const table = $("loanTable");
+    table.textContent = "";
+    const head = document.createElement("tr");
+    ["No", "Date", "EMI", "Interest", "Principal", "Balance", "Status", ""].forEach((h) => { const th = document.createElement("th"); th.textContent = h; head.append(th); });
+    table.append(head);
+    rows.forEach(({ row, paid }) => {
+      const tr = document.createElement("tr");
+      const cells = row.kind === "emi"
+        ? [row.no, LN.tsToDate(row.ts), money(row.emi), money(row.interest), money(row.principal), money(row.close), paid ? "Paid" : row.ts < LN.dateToTs(localDate()) ? "Before today" : "Due"]
+        : row.kind === "prepay"
+          ? ["", LN.tsToDate(row.ts), "", "", money(row.amount), money(row.close), "Part payment"]
+          : ["", LN.tsToDate(row.ts), "", "", "", money(row.close), `Rate ${row.rate}%`];
+      cells.forEach((c) => { const td = document.createElement("td"); td.textContent = String(c); tr.append(td); });
+      const act = document.createElement("td");
+      if (row.kind === "rate") {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ghost"; b.textContent = "Remove";
+        b.addEventListener("click", () => removeTx(r, "rate", row.ts));
+        act.append(b);
+      } else if (row.kind === "prepay" && isManualTx(r, row)) {
+        const b = document.createElement("button");
+        b.type = "button"; b.className = "ghost"; b.textContent = "Remove";
+        b.addEventListener("click", () => removeTx(r, "prepay", row.ts, row.amount));
+        act.append(b);
+      } else if (row.kind === "prepay") {
+        const x = state.expenses.find((y) => y.loanId === r.id && y.status === "paid" && !y.loanNo && LN.dateToTs(y.date) === row.ts && Math.abs(Number(y.loanPrincipal) - row.amount) < 0.005);
+        if (x) {
+          const b = document.createElement("button");
+          b.type = "button"; b.className = "ghost"; b.textContent = "Remove";
+          b.addEventListener("click", () => { if (confirm("Remove this part payment?")) removePartPayment(x); });
+          act.append(b);
+        }
+      }
+      tr.append(act);
+      table.append(tr);
+    });
+    if (S.notes.length) $("loanMeta").textContent += " · " + S.notes.join(" ");
+    $("loanPdfStatus").hidden = true;
+  };
+  // ---- Loan report: the app works out every figure and sends them to the Sheet, which lays out the PDF. ----
+  const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+  const emiRowsOf = (S) => S.rows.filter((x) => x.kind === "emi");
+  const interestOf = (S) => LN.r2(emiRowsOf(S).reduce((a, x) => a + x.interest, 0));
+  const emiAfter = (S, ts) => { const x = emiRowsOf(S).find((y) => y.ts > ts); return x ? x.emi : null; };
+  const dayOf = (t) => (t ? LN.tsToDate(t) : "");
+  // Each entry is compared with the same loan without that one entry. Positive interest means extra paid.
+  const entryEffects = (inp, S) => (inp.events || []).map((e, i) => {
+    const without = LN.buildSchedule({ ...inp, events: inp.events.filter((_, j) => j !== i) });
+    return {
+      date: dayOf(e.ts),
+      ts: e.ts,
+      label: e.kind === "rate" ? `Rate changed to ${e.rate}%` : `Part payment ${money(e.amount)}`,
+      interest: LN.r2(interestOf(S) - interestOf(without)),
+      months: emiRowsOf(S).length - emiRowsOf(without).length,
+      emiNow: emiAfter(S, e.ts),
+      emiWithout: emiAfter(without, e.ts),
+    };
+  }).sort((a, b) => a.ts - b.ts).map(({ ts, ...rest }) => rest);
+  // Everything the PDF needs, worked out here: schedule, totals, cumulative effects, and the balance series.
+  const loanPayload = (r, kind) => {
+    const inp = loanInputFor(r);
+    const today = LN.dateToTs(localDate());
+    const S = LN.buildSchedule(inp);
+    const base = LN.buildSchedule({ ...inp, events: [] });
+    const ratesOnly = LN.buildSchedule({ ...inp, events: inp.events.filter((e) => e.kind === "rate") });
+    const emis = emiRowsOf(S);
+    const next = emis.find((x) => x.ts >= today);
+    const iAll = interestOf(S), iBase = interestOf(base), iRates = interestOf(ratesOnly);
+    const dates = [...new Set([...S.rows, ...base.rows].map((x) => x.ts))].sort((a, b) => a - b);
+    const series = [{ date: r.loan.start, orig: inp.principal, now: inp.principal }]
+      .concat(dates.map((t) => ({ date: LN.tsToDate(t), orig: LN.outstandingAt(base, t), now: LN.outstandingAt(S, t) })));
+    const rows = S.rows.map((x) => (x.kind === "emi"
+      ? { kind: "emi", no: x.no, date: dayOf(x.ts), emi: x.emi, interest: x.interest, principal: x.principal, close: x.close, status: x.ts < today ? "Paid" : "Due" }
+      : { kind: x.kind, date: dayOf(x.ts), label: x.kind === "rate" ? `Rate changed to ${x.rate}%` : `Part payment ${money(x.amount)}`, close: x.close }));
+    return {
+      kind,
+      name: r.name || "Loan",
+      asOf: localDate(),
+      principal: inp.principal,
+      rate: inp.rate,
+      months: inp.months,
+      start: r.loan.start,
+      first: r.loan.first,
+      emiNow: next ? next.emi : 0,
+      nextDate: next ? dayOf(next.ts) : "",
+      balanceNow: loanBalance(r),
+      interestPaid: LN.r2(emis.filter((x) => x.ts < today).reduce((a, x) => a + x.interest, 0)),
+      base: { interest: iBase, months: emiRowsOf(base).length, end: dayOf(base.endTs) },
+      now: { interest: iAll, months: emis.length, end: dayOf(S.endTs) },
+      effects: { rates: LN.r2(iRates - iBase), prepays: LN.r2(iAll - iRates), net: LN.r2(iAll - iBase) },
+      rows,
+      items: entryEffects(inp, S),
+      series,
+    };
+  };
+  const loanSlug = (r) => (r.name || "loan").replace(/[^a-z0-9]+/gi, "-").toLowerCase();
+  // kind: "schedule" or "report". The PDF is made by the Sheet from the figures above.
+  const sendLoanPdf = async (kind) => {
+    const r = state.recurring.find((x) => x.id === loanDetailId && x.loan);
+    if (!r) return;
+    const status = $("loanPdfStatus");
+    status.hidden = false;
+    status.textContent = "Preparing the PDF. This takes a few seconds…";
+    try {
+      const b64 = await window.callApi("api_buildLoanPdf", loanPayload(r, kind));
+      if (!b64) throw new Error("The sheet sent nothing back.");
+      const name = `loan-${kind}-${loanSlug(r)}.pdf`;
+      const P = nativePlugins();
+      if (!P) {
+        const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+        const url = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+        const a = document.createElement("a");
+        a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        status.textContent = "Downloaded.";
+        return;
+      }
+      const written = await P.Filesystem.writeFile({ path: name, data: b64, directory: "DOCUMENTS", recursive: true });
+      status.textContent = "Saved to Documents as " + name + ".";
+      const plugins = window.Capacitor && window.Capacitor.Plugins;
+      if (plugins && plugins.FileOpener) await plugins.FileOpener.open({ filePath: written.uri, contentType: "application/pdf" });
+      else await shareSheet(written.uri, name);
+    } catch (err) {
+      status.textContent = "Could not make the PDF. " + ((err && err.message) || "");
+    }
+  };
+  $("loanSaveSched").addEventListener("click", () => sendLoanPdf("schedule"));
+  $("loanSaveReport").addEventListener("click", () => sendLoanPdf("report"));
+  $("loanBack").addEventListener("click", closeLoanDetail);
+
   // Rows show name and amount only. Tapping a row shows the details, edit and delete.
   const recExpanded = new Set();
   const recRow = (r) => {
@@ -4317,11 +4931,36 @@ $("expDelete").hidden = false;
         memo.textContent = r.note;
         detail.append(memo);
       }
+      if (r.loan) {
+        const st = loanStatus(r);
+        const loanLine = document.createElement("div");
+        loanLine.className = "meta";
+        loanLine.textContent = `Outstanding ${money(st.balance)} · next EMI ${money(st.nextEmi)}${st.nextDate ? " on " + st.nextDate : ""} · rate ${currentRate(r)}%`;
+        detail.append(loanLine);
+      }
+      if (r.loan && rateOpenId === r.id) detail.append(txForm(r));
       const actions = document.createElement("div");
       actions.className = "actions";
+      if (r.loan) {
+        const schedBtn = document.createElement("button");
+        schedBtn.type = "button";
+        schedBtn.className = "ghost";
+        schedBtn.textContent = "View schedule";
+        schedBtn.addEventListener("click", () => { showTab("balances"); openLoanDetail(r.id); });
+        actions.append(schedBtn);
+        const rateBtn = document.createElement("button");
+        rateBtn.type = "button";
+        rateBtn.className = "ghost";
+        rateBtn.textContent = "Update transactions";
+        rateBtn.addEventListener("click", () => { rateOpenId = rateOpenId === r.id ? null : r.id; renderRecurring(); });
+        actions.append(rateBtn);
+      }
       actions.append(
         iconBtn("pen", "Edit " + (r.name || "item"), "", () => startEditRec(r)),
-        iconBtn("bin", "Delete " + (r.name || "item"), "bin", () => deleteRec(r))
+        iconBtn("bin", "Delete " + (r.name || "item"), "bin", () => {
+          if (r.loan && !confirm(`Delete the loan "${r.name || ""}"? Its unpaid EMIs are removed. Paid entries stay.`)) return;
+          deleteRec(r);
+        })
       );
       detail.append(actions);
       li.append(detail);
@@ -4334,7 +4973,12 @@ $("expDelete").hidden = false;
     ul.textContent = "";
     const rows = [...state.recurring].sort((a, b) => (a.dueDay || 0) - (b.dueDay || 0) || (a.name || "").localeCompare(b.name || ""));
     $("recEmpty").hidden = rows.length > 0;
-    rows.forEach((r) => ul.append(recRow(r)));
+    const loans = rows.filter((r) => r.loan);
+    const others = rows.filter((r) => !r.loan);
+    const head = (text) => { const h = document.createElement("li"); h.className = "group-head"; h.textContent = text; return h; };
+    if (loans.length) { ul.append(head("Loans:")); loans.forEach((r) => ul.append(recRow(r))); }
+    if (loans.length && others.length) ul.append(head("Other recurring:"));
+    others.forEach((r) => ul.append(recRow(r)));
   };
 
   // ---- Loan form, opened from the recurring form (slice 2) ----
@@ -4350,6 +4994,20 @@ $("expDelete").hidden = false;
     const isLoan = !!top && top.value === "c-loans";
     $("recLoanLink").hidden = !isLoan;
     if (!isLoan) pendingLoan = null;
+    showLoanBanner();
+  }
+  // Shows the loan that will be saved with this entry, so it is clear whether it is set up.
+  function showLoanBanner() {
+    const b = $("recLoanBanner");
+    if (!b) return;
+    b.textContent = "";
+    if (!pendingLoan) { b.hidden = true; return; }
+    b.hidden = false;
+    const t = document.createElement("strong");
+    t.textContent = `Loan set up: ${pendingLoan.name}`;
+    const d = document.createElement("div");
+    d.textContent = `EMI ${money(pendingLoan.firstEmi)} · ${pendingLoan.months} months at ${pendingLoan.rate}%. It will be saved as a loan when you tap Save recurring expense.`;
+    b.append(t, d);
   }
 
   function openLoanPanel() {
@@ -4360,6 +5018,10 @@ $("expDelete").hidden = false;
     $("loanRate").value = "";
     $("loanMonths").value = "";
     $("loanEmi").value = "";
+    $("loanPast").checked = false;
+    loanTx = [];
+    $("loanTxBox").hidden = true;
+    renderLoanTx();
     const today = localDate();
     $("loanStart").value = today;
     $("loanFirst").value = LN.tsToDate(LN.addMonthsTs(LN.dateToTs(today), 1, new Date().getDate()));
@@ -4426,11 +5088,17 @@ $("expDelete").hidden = false;
     const { S, L } = loanState;
     const box = $("loanCards");
     box.textContent = "";
-    S.rows.filter((r) => r.kind === "emi").slice(0, 2).forEach((r) => {
+    const emis = S.rows.filter((r) => r.kind === "emi");
+    const today = LN.dateToTs(localDate());
+    const nextIdx = emis.findIndex((r) => r.ts >= today);
+    const from = nextIdx > 0 ? nextIdx - 1 : 0;
+    const shown = nextIdx < 0 ? emis.slice(-1) : emis.slice(from, from + (nextIdx > 0 ? 3 : 2));
+    shown.forEach((r) => {
       const card = document.createElement("div");
       card.className = "loan-card";
       const head = document.createElement("strong");
-      head.textContent = `EMI ${r.no} · ${LN.tsToDate(r.ts)}${loanEdits[r.no] ? " (bank figures)" : ""}`;
+      const past = r.ts < today;
+      head.textContent = `EMI ${r.no} · ${LN.tsToDate(r.ts)}${past ? " (before today)" : ""}${loanEdits[r.no] ? " (bank figures)" : ""}`;
       const lines = [["EMI", money(r.emi)], ["Interest", money(r.interest)], ["Principal", money(r.principal)], ["Balance after", money(r.close)]];
       card.append(head);
       lines.forEach(([k, val]) => {
@@ -4447,7 +5115,10 @@ $("expDelete").hidden = false;
       box.append(card);
     });
     const info = $("loanInfo");
-    info.textContent = `Interest is worked out ${roundingLabel[L.rounding]}. If these two EMIs match your bank's schedule, tap "Use this loan". If not, tap "Edit to match the bank" and type the bank's figures.`;
+    const todayTs = LN.dateToTs(localDate());
+    const outNow = Math.max(0, LN.r2(LN.outstandingAt(S, todayTs)));
+    info.textContent = `Outstanding today, calculated: ${money(outNow)}. Check it against the bank's statement. `;
+    info.textContent += `Interest is worked out ${roundingLabel[L.rounding]}. If these two EMIs match your bank's schedule, tap "Use this loan". If not, tap "Edit to match the bank" and type the bank's figures.`;
     if (note) info.textContent += " " + note;
     info.hidden = false;
     $("loanUse").disabled = !S.count;
@@ -4493,18 +5164,18 @@ $("expDelete").hidden = false;
     card.append(wrap);
   }
 
-  function useLoan() {
+  async function useLoan() {
     const { name, L, S } = loanState;
-    const emis = S.rows.filter((r) => r.kind === "emi");
-    const first = emis[0];
-    const lastTs = S.endTs;
+    const today = LN.dateToTs(localDate());
+    const next = S.rows.find((x) => x.kind === "emi" && x.ts >= today);
+    if (!next) return setStatus("This loan is already repaid by today's date.", true);
     const el = recForm.elements;
     el.name.value = name;
-    el.amount.value = String(S.firstEmi);
-    el.dueDay.value = String(new Date(L.firstTs).getUTCDate());
-    el.startMonth.value = thisMonth;
-    el.endMonth.value = lastTs ? LN.tsToDate(lastTs).slice(0, 7) : "";
-    recCat.set("s-loanemi");
+    el.amount.value = String(next.emi);
+    el.dueDay.value = String(new Date(next.ts).getUTCDate());
+    el.startMonth.value = LN.tsToDate(next.ts).slice(0, 7);
+    el.endMonth.value = S.endTs ? LN.tsToDate(S.endTs).slice(0, 7) : "";
+    // The loan is stored with its original terms and every transaction; the balance is replayed from them.
     pendingLoan = {
       name,
       principal: L.principal,
@@ -4514,21 +5185,80 @@ $("expDelete").hidden = false;
       start: LN.tsToDate(L.openTs),
       first: LN.tsToDate(L.firstTs),
       rounding: L.rounding,
+      events: L.events || [],
       edits: loanEdits,
-      firstEmi: S.firstEmi,
+      firstEmi: next.emi,
       endMonth: el.endMonth.value || null,
     };
+    recCat.set("s-loanemi");
+    if (!cat("s-loanemi")) await ensureLoanSubs();
+    recCat.set(cat("s-loanemi") ? "s-loanemi" : "c-loans");
     syncLoanLink();
     closeLoanPanel();
-    setStatus(`Loan set up. Check the amount and due day, then save.`);
+    showLoanBanner();
+    setStatus("Loan set up. Check the amount and due day, then tap Save recurring expense.");
   }
 
   $("recCat").addEventListener("change", syncLoanLink);
   $("recLoanLink").addEventListener("click", openLoanPanel);
   $("loanBack").addEventListener("click", closeLoanPanel);
+  // Past transactions for a loan being set up. Each change recalculates the outstanding if the figures are shown.
+  let loanTx = [];
+  const loanTxLabel = (t) => (t.kind === "rate"
+    ? `${LN.tsToDate(t.ts)} · interest changes to ${t.rate}%`
+    : `${LN.tsToDate(t.ts)} · part payment ${loanMoney(t.amount)}`) + (t.fixEnd ? ", EMI changes" : ", tenure changes");
+  const loanMoney = (n) => money(n);
+  const renderLoanTx = () => {
+    const box = $("loanTxList");
+    box.textContent = "";
+    loanTx.forEach((t) => {
+      const row = document.createElement("div");
+      row.className = "loan-tx";
+      const txt = document.createElement("span");
+      txt.textContent = loanTxLabel(t);
+      const rm = document.createElement("button");
+      rm.type = "button"; rm.className = "ghost"; rm.textContent = "Remove";
+      rm.addEventListener("click", () => {
+        loanTx = loanTx.filter((x) => x.id !== t.id);
+        renderLoanTx();
+        if (loanState) { loanState.L.events = loanTx.slice(); loanEdits = {}; calcLoan(); }
+      });
+      row.append(txt, rm);
+      box.append(row);
+    });
+  };
+  $("loanPast").addEventListener("change", () => { $("loanTxBox").hidden = !$("loanPast").checked; });
+  $("loanTxType").addEventListener("change", () => {
+    const part = $("loanTxType").value === "prepay";
+    $("loanTxValLbl").firstChild.textContent = part ? "Principal paid (₹) " : "New rate (% a year) ";
+    $("loanTxVal").value = "";
+  });
+  $("loanTxAdd").addEventListener("click", () => {
+    const kind = $("loanTxType").value;
+    const date = $("loanTxDate").value;
+    const val = parseAmount($("loanTxVal").value);
+    const mode = $("loanTxMode").value;
+    if (!loanState && !$("loanStart").value) return setStatus("Enter the loan date first.", true);
+    const start = $("loanStart").value;
+    if (!date) return setStatus("Pick the date of this transaction.", true);
+    if (start && LN.dateToTs(date) <= LN.dateToTs(start)) return setStatus("The date must be after the loan date.", true);
+    if (localDate() < date) return setStatus("The date can't be in the future.", true);
+    if (kind === "rate" && (val === null || val < 0 || val >= 100)) return setStatus("Enter the new rate.", true);
+    if (kind === "prepay" && (val === null || val <= 0)) return setStatus("Enter the principal paid.", true);
+    if (!mode) return setStatus("Pick whether the EMI or the tenure changes.", true);
+    const t = kind === "rate"
+      ? { id: newTxId(), kind, ts: LN.dateToTs(date), rate: val, fixEnd: mode === "end" }
+      : { id: newTxId(), kind, ts: LN.dateToTs(date), amount: val, fixEnd: mode === "end" };
+    loanTx = [...loanTx, t].sort((a, b) => a.ts - b.ts);
+    $("loanTxVal").value = "";
+    $("loanTxMode").value = "";
+    renderLoanTx();
+    if (loanState) { loanState.L.events = loanTx.slice(); loanEdits = {}; calcLoan(); }
+  });
   $("loanCalc").addEventListener("click", () => {
     const res = readLoanForm();
     if (res.err) return setStatus(res.err, true);
+    res.L.events = loanTx.slice();
     loanState = { name: res.name, L: res.L, S: null };
     loanEdits = {};
     calcLoan();
@@ -4548,6 +5278,7 @@ $("expDelete").hidden = false;
     if (amount === null) return setStatus("Enter the usual amount, 0 or more.", true);
     if (!(dueDay >= 1 && dueDay <= 31)) return setStatus("Due day must be between 1 and 31.", true);
     if (!editingRecId) {
+      if (catFrom(el) === "s-loanemi" && !pendingLoan) return setStatus("For a loan EMI, tap + Add a new loan and set up the loan first. Otherwise the balance and rate changes won't work.", true);
       if (!startMonth || startMonth < thisMonth) return setStatus("Start from this month or a later month.", true);
       if (endMonth && endMonth < startMonth) return setStatus("The end month is before the start month.", true);
     } else if (endMonth && endMonth < thisMonth) {
@@ -4602,9 +5333,11 @@ $("expDelete").hidden = false;
       if (pendingLoan) data.loan = pendingLoan;
       const ref = await write(() => recCol.add(data), "Could not save the recurring expense.");
       if (ref) {
-        state.recurring.push({ id: ref.id, ...data });
+        if (!state.recurring.some((x) => x.id === ref.id)) state.recurring.push({ id: ref.id, ...data });
+        const savedLoan = data.loan ? data.name : null;
         resetRec();
         setRecOpen(false);
+        if (savedLoan) setStatus(`Loan saved: ${savedLoan}. Find it under Recurring › Loans, and under Balances.`);
         await ensureDue(thisMonth);
         await ensureDue(selMonth);
       }
@@ -6753,12 +7486,12 @@ $("expDelete").hidden = false;
   try { balView = localStorage.getItem(BAL_VIEW_KEY) === "combined" ? "combined" : "each"; } catch (e) { balView = "each"; }
 
   // Money in and out of one account, from `from` up to today. Due and skipped recurring items are not money yet.
-  const flowsOf = (id, from) => {
+  const flowsOf = (id, from, to) => {
     const out = { inflow: 0, outflow: 0 };
     state.expenses.forEach((x) => {
       if (x.status === "due" || x.status === "skipped") return;
       const d = x.date || "";
-      if (d < (from || "") || d > localDate()) return;
+      if (d < (from || "") || d > (to || localDate())) return;
       const amt = Number(x.amount || 0);
       if (isMove(x)) {
         // A card bill or cash withdrawal: money leaves one account and arrives in another.
@@ -6776,6 +7509,13 @@ $("expDelete").hidden = false;
     const from = a.asOf || "";
     const f = flowsOf(a.id, from);
     const onDebit = debitsOf(a).reduce((s, d) => s + flowsOf(d.id, from).outflow, 0);
+    return Number(a.openingBalance || 0) + f.inflow - f.outflow - onDebit;
+  };
+  // What the app says the bank balance was on a date (end of that day).
+  const balanceOn = (a, day) => {
+    const from = a.asOf || "";
+    const f = flowsOf(a.id, from, day);
+    const onDebit = debitsOf(a).reduce((s, d) => s + flowsOf(d.id, from, day).outflow, 0);
     return Number(a.openingBalance || 0) + f.inflow - f.outflow - onDebit;
   };
   const cardOwed = (a) => {
@@ -6812,6 +7552,7 @@ $("expDelete").hidden = false;
     const box = $("balList");
     if (!box) return;
     box.textContent = "";
+    loanCardsRender();
     const accs = accountsOf();
     const banks = accs.filter((a) => a.type === "bank");
     const cashPots = accs.filter((a) => a.type === "cash");
@@ -6847,6 +7588,14 @@ $("expDelete").hidden = false;
     [...banks, ...cashPots].forEach((a) => {
       const bal = bankBalance(a);
       box.append(pickable(balRow(a.name, a.type === "cash" ? "Cash pot" : "Bank account", money(bal), bal < 0 ? "neg" : "pos", false), a));
+      if (a.bankCheck && a.bankCheck.asOf) {
+        const ours = balanceOn(a, a.bankCheck.asOf);
+        const diff = Math.round((a.bankCheck.amount - ours) * 100) / 100;
+        const msg = Math.abs(diff) < 1
+          ? `Bank said ${money(a.bankCheck.amount)} on ${a.bankCheck.asOf}. Matches our figure.`
+          : `Bank said ${money(a.bankCheck.amount)} on ${a.bankCheck.asOf}, our figure ${money(ours)}. Differs by ${money(Math.abs(diff))}.`;
+        box.append(balRow("Bank check", msg, null, Math.abs(diff) < 1 ? "" : "neg", true));
+      }
       debitsOf(a).forEach((d) => {
         const spent = flowsOf(d.id, a.asOf || "").outflow;
         box.append(balRow(d.name, `Debit card · spent ${money(spent)} from ${a.name}`, null, "", true));
@@ -7054,8 +7803,28 @@ $("expDelete").hidden = false;
     renderBalances();
   });
 
+  // The EMI from the schedule's next unpaid month. Updated on the recurring entry and its unpaid months when it differs.
+  const syncLoanEmis = () => {
+    if (!(recLoaded && expLoaded)) return;
+    const today = LN.dateToTs(localDate());
+    state.recurring.filter((r) => r.loan).forEach((r) => {
+      const S = LN.buildSchedule(loanInputFor(r));
+      const next = S.rows.find((x) => x.kind === "emi" && x.ts >= LN.dateToTs(localDate()) && x.ts >= today);
+      if (!next || Math.abs(Number(r.amount) - next.emi) < 0.005) return;
+      const newEmi = next.emi;
+      const fromMonth = thisMonth;
+      r.amount = newEmi;
+      write(() => recCol.doc(r.id).update({ amount: newEmi }), "Could not update the loan EMI.");
+      state.expenses.filter((x) => x.recurringId === r.id && x.status === "due" && x.month >= fromMonth).forEach((x) => {
+        x.amount = newEmi;
+        write(() => expCol.doc(x.id).update({ amount: newEmi }), "Could not update an unpaid EMI.");
+      });
+    });
+  };
+
   const renderAll = () => {
     refreshHowPickers();
+    syncLoanEmis();
     smsRender(allAlerts());
     fillMerchants();
     fillHEvents();
@@ -7114,16 +7883,22 @@ $("expDelete").hidden = false;
   const LOAN_SUBS = [["s-loanemi", "Loan EMI"], ["s-loanpart", "Part payment"]];
   const LOAN_KIND = "Loan received";
   const loanSetupDoc = db.doc("settings/loanSetup");
+  // The Loan EMI and Part payment categories are checked on every start, so they come back if missing.
+  const ensureLoanSubs = async () => {
+    if (!state.categories.some((c) => c.id === "c-loans")) return;
+    const items = LOAN_SUBS
+      .filter(([id, name]) => !state.categories.some((c) => c.id === id || (c.parentId === "c-loans" && c.name === name)))
+      .map(([id, name], i) => ["categories", id, { name, parentId: "c-loans", order: 50 + i }]);
+    if (!items.length) return;
+    const ok = await write(() => db.seedMany(items), "Could not add the loan categories.");
+    if (ok === null) return;
+    items.forEach(([, id, data]) => state.categories.push({ id, ...data }));
+  };
   const ensureLoanSetup = async () => {
+    await ensureLoanSubs();
     const snap = await write(() => loanSetupDoc.get(), "Could not check loan setup.");
     if (!snap || snap.exists) return;
     const items = [];
-    if (state.categories.some((c) => c.id === "c-loans")) {
-      LOAN_SUBS.forEach(([id, name], i) => {
-        if (!state.categories.some((c) => c.id === id)) items.push(["categories", id, { name, parentId: "c-loans", order: 50 + i }]);
-      });
-    }
-    if (items.length && (await write(() => db.seedMany(items), "Could not add the loan categories.")) === null) return;
     if (!creditKindsOf().some((c) => c.name.toLowerCase() === LOAN_KIND.toLowerCase())) {
       const data = { name: LOAN_KIND, kind: "creditkind", parentId: null, order: Date.now() };
       const ref = await write(() => payCol.add(data), "Could not add the Loan received kind.");

@@ -248,6 +248,22 @@
           <textarea name="note" maxlength="300" rows="2" placeholder="e.g. Shared with family"></textarea>
         </label>
         <div class="wide" id="addSplit"></div>
+        <div class="wide" id="loanPartBox" hidden>
+          <label>Loan this part payment reduces
+            <select id="loanPartSel"></select>
+          </label>
+          <label>Principal reduced (₹)
+            <input type="number" id="loanPartPrin" min="0" step="0.01" inputmode="decimal">
+          </label>
+          <label>After this payment
+            <select id="loanPartMode">
+              <option value="">Pick one</option>
+              <option value="emi">Reduce the EMI, keep the end date</option>
+              <option value="tenure">Keep the EMI, reduce the tenure</option>
+            </select>
+          </label>
+          <p class="note">Only the principal reduces the loan. Any charges or interest in this payment stay as the expense amount, under the category you pick.</p>
+        </div>
         <div class="wide" id="owedBox" hidden>
           <div style="display:grid;gap:8px">
             <label>Split by
@@ -330,6 +346,33 @@
       <label>EMI (₹, optional)
         <input type="number" id="loanEmi" min="0" step="0.01" inputmode="decimal">
       </label>
+      <label class="wide"><span><input type="checkbox" id="loanPast"> This loan started before today</span></label>
+      <div class="wide" id="loanTxBox" hidden>
+        <p class="note">Interest changes and part payments since the loan started. Add each one; the outstanding updates after each.</p>
+        <div id="loanTxList"></div>
+        <div class="form" style="margin-top:8px">
+          <label>Type
+            <select id="loanTxType">
+              <option value="rate">Interest change</option>
+              <option value="prepay">Part payment</option>
+            </select>
+          </label>
+          <label>Date
+            <input type="date" id="loanTxDate">
+          </label>
+          <label class="wide" id="loanTxValLbl">New rate (% a year)
+            <input type="number" id="loanTxVal" min="0" step="0.01" inputmode="decimal">
+          </label>
+          <label class="wide">After this change
+            <select id="loanTxMode">
+              <option value="">Pick one</option>
+              <option value="end">EMI changes, end date kept</option>
+              <option value="tenure">EMI kept, tenure changes</option>
+            </select>
+          </label>
+          <div class="acts wide"><button type="button" class="ghost" id="loanTxAdd">Add transaction</button></div>
+        </div>
+      </div>
       <label>Loan date
         <input type="date" id="loanStart">
       </label>
@@ -358,6 +401,7 @@
       </label>
       <div class="pay wide" id="recCat"></div>
       <button type="button" class="ghost wide" id="recLoanLink" hidden>+ Add a new loan</button>
+      <div class="wide" id="recLoanBanner" hidden style="border:1px solid var(--accent);border-radius:10px;padding:8px 10px;font-size:13px"></div>
       <label class="wide">Type
         <select name="kind" id="recKind">
           <option value="expense">Expense (paid by how and from where)</option>
@@ -568,7 +612,10 @@
       <label class="set-row" hidden><span>1. Read bank SMS</span><input type="checkbox" id="smsOn"></label>
       <label class="set-row"><span>SMS: start reading from</span><input type="date" id="smsStart"></label>
       <label class="set-row" id="gmailStartRow"><span>Gmail: start reading from</span><input type="date" id="gmailStart"></label>
-      <div class="acts"><button type="button" class="primary" id="smsAuth" hidden>3. Authenticate</button><button type="button" class="ghost" id="smsRefresh">Refresh SMS</button></div>
+      <div class="acts"><button type="button" class="primary" id="smsAuth" hidden>3. Authenticate</button><button type="button" class="ghost" id="smsRefresh">Refresh SMS</button><button type="button" class="ghost" id="smsReread">Read again from start date</button></div>
+    <div class="set-row"><span>Restore ignored alerts from</span><input type="date" id="restoreFrom"></div>
+    <div class="acts"><button type="button" class="ghost" id="smsRestore">Restore ignored alerts</button></div>
+    <p class="note" id="restoreNote"></p>
       <p class="note" id="smsStatus"></p>
       <label class="set-row"><span>Debug messages</span><input type="checkbox" id="dbgOn"></label>
     </div>
@@ -605,7 +652,7 @@
         <button type="button" class="ghost" data-mark="skip">Ignore part</button>
       </div>
       <p class="note" id="ruleResult"></p>
-      <label class="set-row"><span>Money</span><select id="ruleKind"><option value="debit">Money out</option><option value="credit">Money in</option></select></label>
+      <label class="set-row"><span>Money</span><select id="ruleKind"><option value="debit">Money out</option><option value="credit">Money in</option><option value="balance">Bank balance</option></select></label>
       <label class="set-row"><span>Bank or card name</span><input id="ruleBank" type="text" list="ruleBankList" placeholder="e.g. SBI Card" autocomplete="off"></label>
       <datalist id="ruleBankList"></datalist>
       <p class="note" id="ruleBankNote"></p>
@@ -882,6 +929,8 @@
 
   <!-- BALANCES -->
   <section id="v-balances" role="tabpanel" aria-labelledby="t-balances" hidden>
+    <div class="acts"><button type="button" class="ghost" id="balReadBtn">Read balances</button></div>
+    <div id="balReadBox" hidden></div>
     <div class="monthbar">
       <label>Show
         <select id="balView">
@@ -897,12 +946,47 @@
       <div><span class="k">Net debt</span><strong id="balDebt">₹0</strong></div>
     </div>
     <p class="empty" id="balEmpty" hidden>No bank, card or cash pot yet. Add one under Settings → Accounts.</p>
+    <div id="loanBalList" class="loan-bal" hidden></div>
     <div id="balList"></div>
+  </section>
+
+  <section id="v-loan" hidden>
+    <div class="ledger-head"><button type="button" class="ghost" id="loanBack">← Balances</button><h2 id="loanTitle"></h2></div>
+    <div class="summary">
+      <div><span class="k">Loan</span><strong id="loanPrin">₹0</strong></div>
+      <div><span class="k">Repaid so far</span><strong id="loanRepaid">₹0</strong></div>
+      <div><span class="k">Balance now</span><strong id="loanNowBal">₹0</strong></div>
+      <div><span class="k">Interest paid to date</span><strong id="loanIntPaid">₹0</strong></div>
+    </div>
+    <p class="note loan-terms" id="loanMeta"></p>
+    <details class="loan-sched">
+      <summary>Repayment schedule</summary>
+      <div style="overflow-x:auto"><table class="loan-table" id="loanTable"></table></div>
+      <div class="acts"><button type="button" id="loanSaveSched">Save schedule</button></div>
+    </details>
+    <div class="acts"><button type="button" class="primary" id="loanSaveReport">Save full report</button></div>
+    <p class="note" id="loanPdfStatus" hidden></p>
   </section>
 
   <!-- PIVOT -->
   <section id="v-owed" role="tabpanel" aria-labelledby="t-owed" hidden>
     <div class="monthbar"><strong>Owed to me</strong> <span class="note" id="owedTotal"></span></div>
+    <details class="owed-add">
+      <summary>+ Lend money to a friend</summary>
+      <div class="form" style="margin-top:8px">
+        <label class="wide">Friend's name
+          <input type="text" id="owedAddName" maxlength="120" placeholder="e.g. Ravi">
+        </label>
+        <label>Amount lent (₹)
+          <input type="number" id="owedAddAmt" min="0" step="0.01" inputmode="decimal">
+        </label>
+        <label>Date lent
+          <input type="date" id="owedAddDate">
+        </label>
+        <div class="acts wide"><button type="button" class="primary" id="owedAddBtn">Add to owed to me</button></div>
+      </div>
+      <p class="note">A friend loan has no schedule. Record each repayment with "Record repayment".</p>
+    </details>
     <ul id="owedList" style="list-style:none;padding:0;margin:0;display:grid;gap:8px"></ul>
     <p class="note" id="owedEmpty" hidden>Nobody owes you anything right now.</p>
   </section>
