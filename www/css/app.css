@@ -530,7 +530,32 @@ button.danger { padding: 10px 14px; border-radius: 8px; border: 1px solid var(--
 li.row.compact { position: relative; touch-action: pan-y; }
 li.row.compact[data-hint="edit"] { box-shadow: inset 6px 0 0 #1F5D3A; }
 li.row.compact[data-hint="ignore"] { box-shadow: inset -6px 0 0 #9c3328; }
+/* Action names in the space the card leaves behind while swiping */
+li.row.compact::before, li.row.compact::after {
+  position: absolute; top: 0; bottom: 0; width: 140px;
+  display: flex; align-items: center; font-size: 13px; font-weight: 600; color: #fff;
+  white-space: nowrap; border-radius: 12px; opacity: 0; pointer-events: none; transition: opacity .15s;
+}
+li.row.compact::before { content: "✓ Make entry"; left: -140px; justify-content: flex-end; padding-right: 14px; background: #1F5D3A; }
+li.row.compact::after { content: "× Ignore"; right: -140px; justify-content: flex-start; padding-left: 14px; background: #9c3328; }
+li.row.compact[data-hint="edit"]::before, li.row.compact[data-hint="ignore"]::after { opacity: 1; }
 
 .rb-card > summary { cursor: pointer; list-style: none; }
 .rb-card > summary::-webkit-details-marker { display: none; }
 .rb-old { margin-top: 6px; padding-top: 6px; border-top: 1px solid rgba(127,127,127,.25); font-size: 13px; }
+
+.ledger-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.period-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.period-bar span { font-weight: 600; }
+.ledger-tools button:disabled { opacity: 0.4; }
+
+/* Stop sideways overflow: the swipe labels sit outside each row, so clip them at the list edges. */
+html { overflow-x: clip; max-width: 100%; }
+#smsMonthList, #alertDesignPreview, #viewsList, #v-settings, #v-month, #v-history { overflow-x: clip; max-width: 100%; }
+
+/* Review fixes: form controls and settings rows must shrink to the screen, not push past it. */
+input, select, textarea, button { max-width: 100%; min-width: 0; box-sizing: border-box; }
+input[type="date"], input[type="month"], input[type="time"] { width: auto; max-width: 100%; min-width: 0; }
+.set-row > *, .set-card > *, .view-row > *, .view-card > * { min-width: 0; max-width: 100%; }
+.set-row { overflow: hidden; }
+#v-settings, #v-settings .set-card, #v-settings .set-row { max-width: 100%; }

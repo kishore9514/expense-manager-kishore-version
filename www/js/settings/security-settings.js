@@ -35,9 +35,6 @@ async function refresh() {
   const bio = await biometricAvailable();
   $('secBio').disabled = !on || !bio.available;
   $('secBio').checked = on && settings.biometric && bio.available;
-  $('secBioNote').textContent = bio.available
-    ? 'Android may offer another strong biometric you have enrolled, depending on the device.'
-    : 'Not available: no strong fingerprint or face unlock is set up on this device.';
 
   const timeout = $('secTimeout');
   timeout.disabled = !on;

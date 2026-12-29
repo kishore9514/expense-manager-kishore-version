@@ -323,8 +323,12 @@ window.startExpenseApp = async () => {
         const t = topOf(id);
         const c = cat(id);
         fill(t ? t.id : null, c && c.parentId ? id : "");
+        // Setting a category from code fires no change event, so tell the fuel and loan sections to refresh.
+        container.dispatchEvent(new Event("change", { bubbles: true }));
       },
       refresh: () => fill(top.value, sub.value),
+      // The category shown in this picker, read from its own selects (a form can hold more than one catSub).
+      value: () => sub.value || top.value,
     };
     if (register) pickers.push(picker);
     return picker;
@@ -871,19 +875,166 @@ window.startExpenseApp = async () => {
     try { const v = localStorage.getItem(ALERT_ACTIONS_KEY); if (["both", "buttons", "swipe"].includes(v)) return v; } catch (e) { /* use the default */ }
     return "both";
   };
+  // Alert card sign, set under Configure views → Alert card: "arrow" (default small arrows), "pm" (+ and −), "words" (Received and Paid), "diag" (↗ received, ↙ paid), or "none".
+  const ALERT_SIGN_KEY = "expenses.alertSign.v1";
+  const ALERT_SIGNS = ["arrow", "pm", "words", "diag", "none"];
+  const alertSign = () => {
+    try { const v = localStorage.getItem(ALERT_SIGN_KEY); if (ALERT_SIGNS.includes(v)) return v; } catch (e) { /* use the default */ }
+    return "arrow";
+  };
+  // ---- Alert card layout, set under Configure views → Alert card. Same places and rules as the card designer. ----
+  const ALERT_LAYOUT_KEY = "expenses.alertLayout.v1";
+  const LAYOUT_SIZES = { compact: ["front", "title", "tr", "side", "tail"], medium: ["front", "tl", "tr", "title", "sub", "side", "tail"], detailed: ["front", "tl", "tr", "title", "sub", "bl", "br", "side", "tail"] };
+  const LAYOUT_NAMES = { tl: "Top left", tr: "Top right", title: "Title", sub: "Subtitle", bl: "Bottom left", br: "Bottom right", side: "Side icon", front: "Front", tail: "Tail" };
+  const LAYOUT_ITEMS = [["", "Nothing"], ["amount", "Amount"], ["merchant", "Merchant"], ["rel", "Today / Yesterday"], ["date", "Date"], ["time", "Time"], ["account", "Account"], ["bank", "Bank mark"], ["source", "Source icon"]];
+  const LAYOUT_SEPS = [" | ", " · ", " – ", " "];
+  const LAYOUT_BASE = { tl: 11, tr: 11, title: 14, sub: 12, bl: 11, br: 11, side: 11, front: 11, tail: 11 };
+  const layoutDefault = () => {
+    const slot = (items, sep, k, b) => ({ items, sep, size: LAYOUT_BASE[k], b: !!b, i: false, u: false });
+    return {
+      size: "medium",
+      slots: {
+        tl: slot(["rel", "time", "", ""], " · ", "tl"),
+        tr: slot(["amount", "", "", ""], " | ", "tr"),
+        title: slot(["merchant", "", "", ""], " | ", "title", true),
+        sub: slot(["account", "", "", ""], " · ", "sub"),
+        bl: slot(["", "", "", ""], " · ", "bl"),
+        br: slot(["", "", "", ""], " · ", "br"),
+        side: slot(["source", "", "", ""], " · ", "side"),
+        front: slot(["", "", "", ""], " · ", "front"),
+        tail: slot(["", "", "", ""], " · ", "tail")
+      }
+    };
+  };
+  const layoutSaved = () => {
+    const d = layoutDefault();
+    d.sign = alertSign();
+    d.actions = alertActions();
+    try {
+      const v = JSON.parse(localStorage.getItem(ALERT_LAYOUT_KEY) || "null");
+      if (v && typeof v === "object") {
+        if (LAYOUT_SIZES[v.size]) d.size = v.size;
+        if (v.slots && typeof v.slots === "object") Object.keys(d.slots).forEach((k) => { if (v.slots[k]) d.slots[k] = { ...d.slots[k], ...v.slots[k] }; });
+      }
+    } catch (e) { /* use the default */ }
+    return d;
+  };
+  const layoutSave = (lay) => { try { localStorage.setItem(ALERT_LAYOUT_KEY, JSON.stringify(lay)); } catch (e) { /* kept for this visit only */ } };
+  const layoutHas = (lay, key) => LAYOUT_SIZES[lay.size].some((k) => lay.slots[k].items.includes(key));
+  const layoutUsesBank = () => layoutHas(layoutSaved(), "bank");
+  // "Today" and "Yesterday" for the rel item, otherwise a short date.
+  const alertDayText = (date, rel) => {
+    if (rel) {
+      const gap = Math.round((Date.parse(localDate() + "T00:00") - Date.parse(date + "T00:00")) / 86400000);
+      if (gap === 0) return "Today";
+      if (gap === 1) return "Yesterday";
+    }
+    return new Date(`${date}T00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+  };
+  // The text or node for one item. Returns null when the alert has nothing for it.
+  const alertValueNode = (item, key, chip, lay, size) => {
+    if (!key) return null;
+    const px = size || 11;
+    if (key === "amount") { const s = document.createElement("span"); s.style.fontWeight = "700"; s.append(alertSignNode(item.kind === "credit", lay && lay.sign), fmtInr(item.amount)); return s; }
+    if (key === "bank") {
+      if (!chip) return null;
+      const c = chip.cloneNode(true);
+      c.style.height = `${Math.round(px * 1.8)}px`;
+      c.style.width = "auto";
+      c.style.maxWidth = `${Math.round(px * 3.2)}px`;
+      c.style.objectFit = "contain";
+      return c;
+    }
+    if (key === "source") {
+      const w = sourceBadges(item);
+      w.style.margin = "0";
+      const d = Math.max(10, Math.round(px * 1.7));
+      w.querySelectorAll(".src-badge").forEach((b) => { b.style.width = d + "px"; b.style.height = d + "px"; });
+      w.querySelectorAll("svg").forEach((v) => { v.setAttribute("width", String(Math.round(d * 0.55))); v.setAttribute("height", String(Math.round(d * 0.55))); });
+      return w;
+    }
+    const text = key === "merchant" ? (item.merchant || item.payee || "")
+      : key === "rel" || key === "date" ? (item.date ? alertDayText(item.date, key === "rel") : "")
+      : key === "time" ? (item.time || "")
+      : key === "account" ? [item.bank, item.last4 ? "•" + item.last4 : ""].filter(Boolean).join(" ")
+      : "";
+    return text ? document.createTextNode(text) : null;
+  };
+  // Front and tail places sit before and after the card contents. Each is shown only when it has something in it.
+  const alertEdges = (item, chip, lay) => {
+    const make = (key) => {
+      if (!LAYOUT_SIZES[lay.size].includes(key) || !lay.slots[key].items.some(Boolean)) return null;
+      const slot = lay.slots[key];
+      const span = document.createElement("span");
+      span.style.cssText = `display:flex;align-items:center;align-self:stretch;flex:0 0 auto;gap:4px;font-size:${slot.size}px;font-weight:${slot.b ? 700 : 400};font-style:${slot.i ? "italic" : "normal"};text-decoration:${slot.u ? "underline" : "none"};${key === "front" ? "margin-right:8px" : "margin-left:8px"}`;
+      slot.items.map((k) => alertValueNode(item, k, chip, lay, slot.size)).filter(Boolean).forEach((p, i) => { if (i) span.append(slot.sep); span.append(p); });
+      return span;
+    };
+    return { front: make("front"), tail: make("tail") };
+  };
+  // The whole text block of an alert card, laid out from the saved places. The side place runs from the title row down to the subtitle row.
+  const alertLayoutNode = (item, chip, given) => {
+    const lay = given || layoutSaved();
+    const has = (k) => LAYOUT_SIZES[lay.size].includes(k);
+    const filled = (k) => has(k) && lay.slots[k].items.some(Boolean);
+    const place = (key) => {
+      const slot = lay.slots[key];
+      const span = document.createElement("span");
+      span.style.cssText = `font-size:${slot.size}px;font-weight:${slot.b ? 700 : 400};font-style:${slot.i ? "italic" : "normal"};text-decoration:${slot.u ? "underline" : "none"}`;
+      slot.items.map((k) => alertValueNode(item, k, chip, lay, slot.size)).filter(Boolean).forEach((p, i) => { if (i) span.append(slot.sep); span.append(p); });
+      return span;
+    };
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display:grid;grid-template-columns:minmax(0,1fr) auto auto;column-gap:8px;row-gap:1px;align-items:center;min-width:0";
+    const rowKeys = [];
+    const row = (left, right) => {
+      const r = document.createElement("div");
+      r.style.cssText = "grid-column:1 / 3;display:flex;justify-content:space-between;align-items:center;gap:8px;min-width:0";
+      const l = document.createElement("div");
+      l.style.cssText = "flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      const rt = document.createElement("div");
+      rt.style.cssText = "flex:0 0 auto;max-width:60%;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+      if (left && filled(left)) l.append(place(left));
+      if (right && filled(right)) rt.append(place(right));
+      r.append(l, rt);
+      wrap.append(r);
+      rowKeys.push(left || right);
+    };
+    if (lay.size === "compact") row("title", "tr");
+    else {
+      if (filled("tl") || filled("tr")) row("tl", "tr");
+      if (filled("title")) row("title", null);
+      if (filled("sub")) row("sub", null);
+      if (filled("bl") || filled("br")) row("bl", "br");
+    }
+    if (filled("side") && rowKeys.length) {
+      const first = rowKeys.indexOf("title");
+      const last = rowKeys.indexOf("sub");
+      const both = first >= 0 && last >= 0;
+      const start = both ? first : 0;
+      const end = both ? last : rowKeys.length - 1;
+      const side = place("side");
+      side.style.cssText += `;grid-column:3;grid-row:${start + 1} / ${end + 2};align-self:center;display:flex;align-items:center`;
+      wrap.append(side);
+    }
+    return wrap;
+  };
   const renderViews = () => {
     const list = $("viewsList");
     list.textContent = "";
-    const actionCard = document.createElement("div");
-    actionCard.className = "view-card";
-    actionCard.innerHTML = '<h3 class="view-group">Alert actions</h3><label class="set-row"><span>Show on each alert</span><select id="alertActionsSel"><option value="both">Buttons and swipe</option><option value="buttons">Buttons only</option><option value="swipe">Swipe only</option></select></label>';
-    const sel = actionCard.querySelector("select");
-    sel.value = alertActions();
-    sel.addEventListener("change", () => {
-      try { localStorage.setItem(ALERT_ACTIONS_KEY, sel.value); } catch (e) { /* ignore */ }
-      smsRender(allAlerts());
-    });
-    list.append(actionCard);
+    const cardCard = document.createElement("div");
+    cardCard.className = "view-card";
+    const cardHead = document.createElement("h3");
+    cardHead.className = "view-group";
+    cardHead.textContent = "Alert card";
+    cardCard.append(cardHead);
+    const designBtn = document.createElement("button");
+    designBtn.type = "button";
+    designBtn.className = "set-row";
+    designBtn.innerHTML = '<span>Design Alert Card</span><span class="chev">›</span>';
+    designBtn.addEventListener("click", () => { alertDraft = layoutSaved(); $("alertDesignStatus").textContent = ""; renderAlertDesign(); $("v-views").hidden = true; $("v-alertdesign").hidden = false; });
+    cardCard.append(designBtn);
+    list.append(cardCard);
     VIEW_GROUPS.forEach((g) => {
       // One card per tab or menu: its heading, then its switches.
       const card = document.createElement("div");
@@ -927,6 +1078,129 @@ window.startExpenseApp = async () => {
     $("v-views").hidden = false;
   });
   $("viewsClose").addEventListener("click", () => { $("v-views").hidden = true; });
+
+  // ---- Alert card designer: its own page, opened from Configure views → Alert card. Changes stay a draft until Save. Sample data only. ----
+  let alertDraft = null;
+  const dayBack = (n) => { const t = new Date(localDate() + "T00:00"); t.setDate(t.getDate() - n); return [t.getFullYear(), String(t.getMonth() + 1).padStart(2, "0"), String(t.getDate()).padStart(2, "0")].join("-"); };
+  const designSamples = () => [
+    { key: "s:1", kind: "debit", amount: 1250, merchant: "SAMPLE AUTO LAB", date: dayBack(0), time: "14:32", bank: "SAMPLE BANK", last4: "1234" },
+    { key: "s:2", kind: "debit", amount: 480, merchant: "SAMPLE GROCER", date: dayBack(1), time: "19:05", bank: "SAMPLE BANK", last4: "5678", source: "gmail", gmail: true },
+    { key: "s:3", kind: "credit", amount: 50000, merchant: "SAMPLE EMPLOYER", date: dayBack(9), time: "09:10", bank: "SAMPLE BANK", last4: "1234" },
+  ];
+  // The sample bank mark, always labelled BANK.
+  const sampleChip = () => {
+    const c = document.createElement("span");
+    c.textContent = "BANK";
+    c.style.cssText = "display:inline-flex;align-items:center;justify-content:center;height:22px;padding:0 6px;border-radius:5px;background:#004C8F;color:#fff;font-size:10px;font-weight:700;letter-spacing:.04em;flex:0 0 auto";
+    return c;
+  };
+  const dBtn = (label, fn, cls) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = label;
+    if (cls) b.className = cls;
+    b.addEventListener("click", fn);
+    return b;
+  };
+  const designNote = (text) => { $("alertDesignStatus").textContent = text; };
+  // One live card, built the same way as the alert list: same classes, badges, buttons and swipe.
+  const designCardEl = (item, lay) => {
+    const noop = () => {};
+    const li = document.createElement("li");
+    li.className = "row compact";
+    li.style.flexWrap = "nowrap";
+    const chip = sampleChip();
+    const main = document.createElement("div");
+    main.className = "main";
+    const edges = alertEdges(item, chip, lay);
+    main.append(alertLayoutNode(item, chip, lay));
+    if (edges.front) li.append(edges.front);
+    li.append(main);
+    if (edges.tail) li.append(edges.tail);
+    if (lay.actions !== "swipe") {
+      const acts = document.createElement("div");
+      acts.className = "actions";
+      acts.append(iconBtn("plus", "Make entry", "", noop), iconBtn("x", "Ignore", "x-ignore", noop));
+      li.append(acts);
+    }
+    if (lay.actions !== "buttons") attachSwipe(li, noop, noop);
+    li.addEventListener("click", (e) => { if (!e.target.closest(".actions")) li.classList.toggle("touched"); });
+    return li;
+  };
+  const renderAlertDesign = () => {
+    const lay = alertDraft || (alertDraft = layoutSaved());
+    const again = () => { designNote("Not saved yet. Tap Save to use this on your alerts."); renderAlertDesign(); };
+    const sizes = $("alertDesignSizes");
+    sizes.textContent = "";
+    [["compact", "Compact"], ["medium", "Medium"], ["detailed", "Detailed"]].forEach(([v, t]) => {
+      sizes.append(dBtn(t, () => { lay.size = v; again(); }, lay.size === v ? "" : "ghost"));
+    });
+    const signSel = $("alertDesignSign");
+    signSel.value = lay.sign;
+    signSel.onchange = () => { lay.sign = signSel.value; again(); };
+    const actSel = $("alertDesignActions");
+    actSel.value = lay.actions;
+    actSel.onchange = () => { lay.actions = actSel.value; again(); };
+    const prev = $("alertDesignPreview");
+    prev.textContent = "";
+    designSamples().forEach((item) => prev.append(designCardEl(item, lay)));
+    const pal = $("alertDesignPalette");
+    pal.textContent = "";
+    LAYOUT_SIZES[lay.size].forEach((k) => {
+      const s = lay.slots[k];
+      const box = document.createElement("div");
+      box.className = "set-row";
+      box.style.cssText = "display:grid;gap:6px";
+      const head = document.createElement("div");
+      head.style.cssText = "display:flex;align-items:center;gap:4px;flex-wrap:wrap";
+      const name = document.createElement("span");
+      name.textContent = LAYOUT_NAMES[k];
+      head.append(
+        name,
+        dBtn("A−", () => { s.size = Math.max(9, s.size - 1); again(); }, "ghost"),
+        dBtn("A+", () => { s.size = Math.min(22, s.size + 1); again(); }, "ghost"),
+        dBtn("I", () => { s.i = !s.i; again(); }, "ghost"),
+        dBtn("B", () => { s.b = !s.b; again(); }, "ghost"),
+        dBtn("U", () => { s.u = !s.u; again(); }, "ghost")
+      );
+      const pick = document.createElement("div");
+      pick.style.cssText = "display:grid;grid-template-columns:1fr 1fr 1fr 0.7fr;gap:5px";
+      s.items.forEach((val, i) => {
+        const sel = document.createElement("select");
+        sel.setAttribute("aria-label", LAYOUT_NAMES[k] + " item " + (i + 1));
+        LAYOUT_ITEMS.forEach(([v, t]) => sel.append(new Option(t, v)));
+        sel.value = val || "";
+        sel.addEventListener("change", () => { s.items[i] = sel.value; again(); });
+        pick.append(sel);
+      });
+      const sep = document.createElement("select");
+      sep.setAttribute("aria-label", LAYOUT_NAMES[k] + " separator");
+      LAYOUT_SEPS.forEach((v) => sep.append(new Option(v === " " ? "space" : v.trim(), v)));
+      sep.value = s.sep;
+      sep.addEventListener("change", () => { s.sep = sep.value; again(); });
+      pick.append(sep);
+      box.append(head, pick);
+      pal.append(box);
+    });
+  };
+  $("alertDesignSave").addEventListener("click", () => {
+    const lay = alertDraft || layoutSaved();
+    layoutSave(lay);
+    try {
+      localStorage.setItem(ALERT_SIGN_KEY, lay.sign);
+      localStorage.setItem(ALERT_ACTIONS_KEY, lay.actions);
+    } catch (e) { designNote("Could not save on this phone."); return; }
+    smsRender(allAlerts());
+    designNote("Saved on this phone. Alerts now use this format.");
+  });
+  $("alertDesignReset").addEventListener("click", () => {
+    alertDraft = layoutDefault();
+    alertDraft.sign = "arrow";
+    alertDraft.actions = "both";
+    designNote("Reset in the designer. Tap Save to use it on your alerts.");
+    renderAlertDesign();
+  });
+  $("alertDesignClose").addEventListener("click", () => { alertDraft = null; $("v-alertdesign").hidden = true; $("v-views").hidden = false; renderViews(); });
 
   // ---- Monthly report (plain, no AI) ----
   // Spent counts paid entries. Still due counts entries marked due. Skipped entries are left out.
@@ -1687,6 +1961,38 @@ window.startExpenseApp = async () => {
     build: "2",
     released: "2026-12-09",
   };
+  // What's new, shown once after an install or an upgrade. Add an entry under the new build number when you release.
+  const RELEASE_NOTES = {
+    "2": [
+      "Alert card designer: pick a size, the sign, the action buttons, and where the bank mark and source icons go. Save applies it to your alerts.",
+      "Front and tail places in the alert card, with the bank mark and source icon in any place you choose.",
+      "Swipe a bank or Gmail alert to see what it will do: Make entry or Ignore.",
+      "Credit cards show what was spent in the current billing cycle.",
+      "Friends: one owed record per person. Names are suggested as you type, and tapping a name shows their bills and repayments.",
+      "Repayments that clear a balance record the date, ready for the monthly cleanup.",
+    ],
+  };
+  const SEEN_BUILD_KEY = "expenses.seenBuild.v1";
+  const showReleaseNote = () => {
+    let seen = null;
+    try { seen = localStorage.getItem(SEEN_BUILD_KEY); } catch (e) { return; }
+    const cur = String(APP_INFO.build);
+    if (seen === cur) return;
+    try { localStorage.setItem(SEEN_BUILD_KEY, cur); } catch (e) { /* show again next time if this can't be saved */ }
+    $("releaseTitle").textContent = seen === null
+      ? `Installed ${APP_INFO.name} ${APP_INFO.version}`
+      : `Updated to ${APP_INFO.name} ${APP_INFO.version}`;
+    const list = $("releaseList");
+    list.textContent = "";
+    (RELEASE_NOTES[cur] || ["Bug fixes and small improvements."]).forEach((t) => {
+      const li = document.createElement("li");
+      li.textContent = t;
+      list.append(li);
+    });
+    $("v-release").hidden = false;
+  };
+  $("releaseClose").addEventListener("click", () => { $("v-release").hidden = true; });
+  showReleaseNote();
   const openAbout = () => {
     setGear(false);
     settingsParent = true;
@@ -2312,6 +2618,10 @@ window.startExpenseApp = async () => {
   const pplRenderRows = () => {
     const box = $("pplRows");
     box.textContent = "";
+    let dl = document.getElementById("pplNameList");
+    if (!dl) { dl = document.createElement("datalist"); dl.id = "pplNameList"; document.body.append(dl); }
+    dl.textContent = "";
+    knownNames().forEach((n) => { const o = document.createElement("option"); o.value = n; dl.append(o); });
     const mode = pplMode();
     pplRows.forEach((r) => {
       const line = document.createElement("div");
@@ -2320,7 +2630,9 @@ window.startExpenseApp = async () => {
       name.type = "text"; name.maxLength = 60; name.autocomplete = "off";
       name.placeholder = r.me ? "You" : "Name"; name.value = r.name;
       name.setAttribute("aria-label", r.me ? "Your name" : "Name of the person");
+      name.setAttribute("list", "pplNameList");
       name.addEventListener("input", () => { r.name = name.value; pplRefresh(); });
+      name.addEventListener("change", () => { const c = canonicalName(name.value); if (c !== name.value) { name.value = c; r.name = c; pplRefresh(); } });
       line.append(name);
       r.shareBox = null;
       r.eqBox = null;
@@ -2367,20 +2679,56 @@ window.startExpenseApp = async () => {
     pplRefresh();
     paintIcons();
   };
+  // Names already used for people in owed records, for suggestions. Matching ignores capitals and extra spaces.
+  const knownNames = () => {
+    const seen = new Map();
+    db.owed().forEach((d) => { const n = String(d.name || "").trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), n); });
+    return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  };
+  const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+  const canonicalName = (n) => knownNames().find((k) => sameName(k, n)) || String(n || "").trim();
+  // Sets or clears each person's cleared date: the date their balance reached zero. Used by the monthly cleanup.
+  const syncCleared = (ids, date) => {
+    [...new Set(ids.filter(Boolean))].forEach((id) => {
+      const d = db.owed().find((x) => x.id === id);
+      if (!d) return;
+      const { id: _id, ...rest } = d;
+      const want = owedLeft(d) <= 0 ? (d.clearedDate || date || localDate()) : null;
+      if ((d.clearedDate || null) !== want) db.setOwed(d.id, { ...rest, clearedDate: want });
+    });
+  };
   // Brings the owed records of one entry in line with the People split (null = no split).
   // Matches by name first, then reuses leftovers, so repayment links (settles ids) stay intact.
+  // One owed record per person. Each bill keeps its share under its own id, so the amount is the total of the shares.
+  // Older records (one per bill, with sourceId) are read as one share and merged the next time they are touched.
+  const sharesOf = (d) => {
+    if (d.shares && typeof d.shares === "object") return d.shares;
+    return d.sourceId ? { [d.sourceId]: { amount: Number(d.amount) || 0, mode: d.mode, value: d.value } } : {};
+  };
+  const sharesTotal = (sh) => Math.round(Object.values(sh).reduce((t, s) => t + Number(s.amount || 0), 0) * 100) / 100;
+  const saveShares = (d, sh) => {
+    const { id, ...rest } = d;
+    db.setOwed(d.id, { ...rest, shares: sh, amount: sharesTotal(sh), sourceId: null, removed: Object.keys(sh).length === 0 });
+  };
   const makeOwedFromForm = (entryId, people, date) => {
-    const existing = db.owed().filter((d) => d.sourceId === entryId && !d.removed);
     const want = people ? people.others : [];
+    const recs = db.owed().filter((d) => !d.removed && d.mode !== "loan");
     const used = new Set();
-    const pick = (o) => existing.find((d) => !used.has(d.id) && d.name === o.name) || existing.find((d) => !used.has(d.id));
     want.forEach((o) => {
-      const m = pick(o);
-      const data = { name: o.name, amount: o.eq, bill: people.total, date, sourceId: entryId, mode: o.mode, value: o.value, removed: false };
-      if (m) { used.add(m.id); const { id, ...rest } = m; db.setOwed(m.id, { ...rest, ...data }); }
-      else db.setOwed("o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), data);
+      const name = canonicalName(o.name);
+      const share = { amount: o.eq, mode: o.mode, value: o.value };
+      const same = recs.find((d) => !used.has(d.id) && sameName(d.name, name) && sharesOf(d)[entryId] !== undefined)
+        || recs.find((d) => !used.has(d.id) && sameName(d.name, name) && sharesOf(d)[entryId] === undefined && owedLeft(d) > 0);
+      if (same) { used.add(same.id); saveShares(same, { ...sharesOf(same), [entryId]: share }); }
+      else {
+        const id = "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+        db.setOwed(id, { name, shares: { [entryId]: share }, amount: o.eq, bill: people.total, date, sourceId: null, mode: o.mode, value: o.value, removed: false });
+      }
     });
-    existing.forEach((d) => { if (!used.has(d.id)) { const { id, ...rest } = d; db.setOwed(d.id, { ...rest, removed: true }); } });
+    recs.forEach((d) => {
+      if (used.has(d.id) || sharesOf(d)[entryId] === undefined) return;
+      const sh = { ...sharesOf(d) }; delete sh[entryId]; saveShares(d, sh);
+    });
   };
 
   // ---- Repayments: one credit, paid back by one or more people. Each person's amount reduces their owed record. ----
@@ -2436,7 +2784,87 @@ window.startExpenseApp = async () => {
   };
 
   // The owed list on the Owed tab. Each row is one person's debt.
+  // ---- Tidy up: merge older per-bill owed records into one record per person. Check first, then Apply. A backup is saved first. ----
+  const owedMergePlan = () => {
+    const groups = new Map();
+    db.owed().filter((d) => !d.removed && d.mode !== "loan").forEach((d) => {
+      const k = String(d.name || "").trim().toLowerCase();
+      if (!k) return;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(d);
+    });
+    const plan = [];
+    groups.forEach((list) => {
+      if (list.length < 2) return;
+      list.sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
+      const survivor = list[0];
+      const shares = {};
+      list.forEach((d) => Object.assign(shares, sharesOf(d)));
+      const others = list.slice(1).map((d) => d.id);
+      plan.push({
+        name: survivor.name, survivor: survivor.id, others, shares, amount: sharesTotal(shares), count: list.length,
+        repayments: state.expenses.filter((x) => settlesOf(x).some((s) => others.includes(s.id))).length,
+      });
+    });
+    return plan;
+  };
+  const applyOwedMerge = async (plan) => {
+    const stamp = Date.now();
+    db.setSetting("owedbak-" + stamp, { at: stamp, owed: db.owed(), settles: state.expenses.filter((x) => settlesOf(x).length).map((x) => ({ id: x.id, settles: x.settles })) });
+    for (const g of plan) {
+      const keep = db.owed().find((d) => d.id === g.survivor);
+      if (!keep) continue;
+      const { id: _k, ...keepRest } = keep;
+      db.setOwed(g.survivor, { ...keepRest, shares: g.shares, amount: g.amount, sourceId: null, removed: false });
+      g.others.forEach((oid) => {
+        const d = db.owed().find((x) => x.id === oid);
+        if (!d) return;
+        const { id: _o, ...rest } = d;
+        db.setOwed(oid, { ...rest, shares: {}, amount: 0, removed: true, mergedInto: g.survivor });
+      });
+      for (const x of state.expenses.filter((e) => settlesOf(e).some((s) => g.others.includes(s.id)))) {
+        const next = settlesOf(x).map((s) => (g.others.includes(s.id) ? { ...s, id: g.survivor } : s));
+        const ok = await write(() => expCol.doc(x.id).update({ settles: next }), "Could not update a repayment.");
+        if (ok === null) return false;
+        x.settles = next;
+      }
+      syncCleared([g.survivor], localDate());
+    }
+    return true;
+  };
+  const ensureTidy = () => {
+    const list = $("owedList");
+    let box = document.getElementById("owedTidy");
+    if (box) return;
+    box = document.createElement("div");
+    box.id = "owedTidy";
+    box.style.cssText = "display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0";
+    const msg = document.createElement("span");
+    msg.className = "note";
+    msg.id = "owedTidyMsg";
+    const check = button("Check merge", "ghost");
+    const apply = button("Apply merge", "");
+    apply.hidden = true;
+    check.addEventListener("click", () => {
+      const plan = owedMergePlan();
+      msg.textContent = plan.length
+        ? plan.map((g) => `${g.name}: ${g.count} records become 1 (${money(g.amount)}), ${g.repayments} repayment(s) updated`).join(" · ")
+        : "Nothing to merge.";
+      apply.hidden = !plan.length;
+    });
+    apply.addEventListener("click", async () => {
+      apply.disabled = true;
+      const ok = await applyOwedMerge(owedMergePlan());
+      apply.disabled = false;
+      apply.hidden = true;
+      msg.textContent = ok ? "Merged. A backup is saved in the settings sheet." : "Stopped part way. The backup is saved; check the repayments.";
+      renderOwed();
+    });
+    box.append(check, apply, msg);
+    list.before(box);
+  };
   const renderOwed = () => {
+    ensureTidy();
     const list = $("owedList");
     list.textContent = "";
     const open = openOwed();
@@ -2456,7 +2884,28 @@ window.startExpenseApp = async () => {
       sub.textContent = d.mode === "loan"
         ? `lent on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`
         : `from a ${money(d.bill)} bill on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`;
-      main.append(nm, sub);
+      const detail = document.createElement("div");
+      detail.hidden = true;
+      detail.style.cssText = "display:grid;gap:3px;margin-top:4px;font-size:12px";
+      nm.style.cursor = "pointer";
+      nm.addEventListener("click", () => {
+        if (!detail.hidden) { detail.hidden = true; return; }
+        detail.textContent = "";
+        const lines = [];
+        Object.entries(sharesOf(d)).forEach(([eid, sh]) => {
+          const x = state.expenses.find((e) => e.id === eid);
+          lines.push([x ? x.date : "", `${x ? (x.merchant || x.note || "Bill") : "Bill"} · share ${money(sh.amount)}`]);
+        });
+        state.expenses.filter((x) => settlesOf(x).some((s) => s.id === d.id)).forEach((x) => {
+          const amt = settlesOf(x).filter((s) => s.id === d.id).reduce((t, s) => t + Number(s.amount || 0), 0);
+          lines.push([x.date || "", `repaid ${money(amt)}`]);
+        });
+        lines.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+        if (!lines.length) detail.textContent = "No entries";
+        lines.forEach(([dt, text]) => { const row = document.createElement("div"); row.textContent = `${dt} · ${text}`; detail.append(row); });
+        detail.hidden = false;
+      });
+      main.append(nm, sub, detail);
       const rec = button("Record repayment", "ghost");
       rec.addEventListener("click", () => {
         showTab("month");
@@ -2542,7 +2991,7 @@ window.startExpenseApp = async () => {
     $("moveOnly").hidden = !moving;
     $("moveInfo").hidden = !moving;
     if (!moving) $("moveHelp").hidden = true;
-    $("nameLabel").hidden = moving;
+    $("nameLabel").hidden = false;
     addForm.elements.name.required = !moving;
     $("moveLink").textContent = moving ? "← Back to expense" : "Move money between accounts";
     if (!editingExpId) $("addBtn").textContent = d === "credit" ? "Record credit" : moving ? "Record move" : "Record expense";
@@ -2623,7 +3072,9 @@ window.startExpenseApp = async () => {
       receivedIn, note: el.note.value.trim(), status: "paid", recurringId: null, dueDay: null,
       createdAt: Date.now(), catId: null, payId: null, accId: receivedIn, verId: null,
       splits: null, eventId: null, merchant: "", settles: alloc.allocs.length ? alloc.allocs : null,
+      txnId: el.txnId.value.trim() || manualTxnId(date), // a bank reference if given, otherwise a made-up ID
     };
+    const prevIds = editingExpId ? settlesOf(state.expenses.find((y) => y.id === editingExpId) || {}).map((s) => s.id) : [];
     $("addBtn").disabled = true;
     const ok = editingExpId
       ? await write(() => expCol.doc(editingExpId).update(data), "Could not save the changes.")
@@ -2636,10 +3087,27 @@ window.startExpenseApp = async () => {
     } else {
       state.expenses.push({ id: ok.id, ...data });
     }
+    syncCleared([...prevIds, ...alloc.allocs.map((a) => a.id)], data.date);
     clearAddFields();
     setAddOpen(false);
     setStatus("Credit saved.");
     renderAll();
+  };
+
+  // A made-up transaction ID for a manual entry: Man + month + day + a counter, e.g. Mandec27001.
+  // It never equals a bank reference, so the Gmail matcher can tell manual entries apart.
+  const MONTHS_SHORT = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+  const manualTxnId = (date) => {
+    const mo = MONTHS_SHORT[Number(String(date).slice(5, 7)) - 1] || "xxx";
+    const dd = String(date).slice(8, 10);
+    const prefix = "Man" + mo + dd;
+    const top = state.expenses.reduce((m, x) => {
+      const t = String(x.txnId || "");
+      if (!t.startsWith(prefix)) return m;
+      const k = parseInt(t.slice(prefix.length), 10);
+      return k > m ? k : m;
+    }, 0);
+    return prefix + String(top + 1).padStart(3, "0");
   };
 
   // Saves one credit per line of a split. The alert leaves the list once any line is saved, so a failed line is never saved twice.
@@ -2648,7 +3116,7 @@ window.startExpenseApp = async () => {
       name, date, time: el.time.value || null, month: selMonth, direction: "credit", receivedIn: el.receivedIn.value || null,
       note: el.note.value.trim(), status: "paid", recurringId: null, dueDay: null, catId: null, payId: null,
       accId: el.receivedIn.value || null, verId: null, splits: null, eventId: null, merchant: "", settles: null,
-      txnId: el.txnId.value.trim() || null,
+      txnId: el.txnId.value.trim() || manualTxnId(date),
     };
     $("addBtn").disabled = true;
     const added = [];
@@ -2678,7 +3146,7 @@ window.startExpenseApp = async () => {
     const err = moveError(from, to);
     if (err) return setStatus(err, true);
     const data = {
-      name: moveName(to),
+      name: el.name.value.trim() || moveName(to),
       amount,
       date,
       month: selMonth,
@@ -2700,6 +3168,8 @@ window.startExpenseApp = async () => {
     } else {
       state.expenses.push({ id: ok.id, ...data });
     }
+    // A move made from a bank alert (a withdrawal or a card bill) closes that alert, as an expense does.
+    smsMarkDone();
     clearAddFields();
     setAddOpen(false);
     setStatus("Move saved.");
@@ -2740,7 +3210,7 @@ $("expDelete").hidden = false;
     $("expCancel").hidden = false;
 $("expDelete").hidden = false;
     const kind = isCredit(x) ? "credit" : "expense";
-    const recs = db.owed().filter((d) => d.sourceId === x.id && !d.removed);
+    const recs = db.owed().filter((d) => !d.removed && sharesOf(d)[x.id] !== undefined).map((d) => ({ ...d, amount: sharesOf(d)[x.id].amount }));
     setAddOpen(true, kind);
     if (kind === "expense" && recs.length) {
       // Rebuild the People split: your share first, then each person's amount.
@@ -3296,7 +3766,7 @@ $("expDelete").hidden = false;
     amount: "\\s*([\\d,]+(?:\\.\\d+)?)",
     last4: "(\\d{4})",
     merchant: "(.+?)",
-    date: "(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4}|\\d{1,2}[\\s-][A-Za-z]{3}[a-z]*,?[\\s-]\\d{2,4})",
+    date: "(\\d{4}-\\d{2}-\\d{2}|\\d{1,2}[\\/-]\\d{1,2}[\\/-]\\d{2,4}|\\d{1,2}[\\s-][A-Za-z]{3}[a-z]*,?[\\s-]\\d{2,4}|\\d{1,2}[\\s-][A-Za-z]{3}|[A-Za-z]{3}[\\s-]\\d{1,2}|\\d{1,2}[\\/-]\\d{1,2})",
     ref: "(\\w+)",
     way: "(UPI|net\\s?banking|cash|swipe)",
     skip: ".*?",
@@ -3327,10 +3797,27 @@ $("expDelete").hidden = false;
       smsCompiled.set(template, out); return out;
     } catch (e) { smsCompiled.set(template, null); return null; }
   };
-  const smsDate = (s) => {
+  // dd-mmm, mmm-dd, dd-mm or mm-dd with no year. The year comes from the SMS arrival date.
+  // dd-mm is read first; mm-dd only when the first number cannot be a month.
+  const shortDate = (s, fb) => {
+    const str = String(s || "").trim();
+    const yr = fb && /^\d{4}-\d{2}-\d{2}$/.test(fb) ? fb.slice(0, 4) : String(new Date().getFullYear());
+    let d = null, mo = null, m;
+    if ((m = /^(\d{1,2})[\s-]([A-Za-z]{3})$/.exec(str))) { d = Number(m[1]); mo = MONTHS[m[2].toUpperCase()]; }
+    else if ((m = /^([A-Za-z]{3})[\s-](\d{1,2})$/.exec(str))) { d = Number(m[2]); mo = MONTHS[m[1].toUpperCase()]; }
+    else if ((m = /^(\d{1,2})[\/-](\d{1,2})$/.exec(str))) {
+      const a = Number(m[1]), b = Number(m[2]);
+      if (a > 12 && b <= 12) { d = a; mo = b; }
+      else if (b > 12 && a <= 12) { d = b; mo = a; }
+      else { d = a; mo = b; }
+    }
+    if (!d || !mo || d > 31 || mo > 12) return null;
+    return `${yr}-${String(mo).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+  };
+  const smsDate = (s, fb) => {
     if (!s) return null;
     const t = String(s).trim().replace(/^(\d{1,2})[\s-]([A-Za-z]{3})[a-z]*,?[\s-](\d{2,4})$/, (_, d, mon, y) => `${d.padStart(2, "0")}-${mon}-${y}`);
-    return toIsoDate(t);
+    return toIsoDate(t) || shortDate(t, fb);
   };
   const parserOn = (v) => v === true || ["yes", "y", "true", "1"].includes(String(v).trim().toLowerCase());
   function setRules(list) {
@@ -3395,11 +3882,11 @@ $("expDelete").hidden = false;
       if (!v) continue;
       if (r.kind === "balance") {
         const bAmount = toAmount(v.amount);
-        const bAsOf = smsDate(v.date);
+        const bAsOf = smsDate(v.date, fallbackDate);
         if (!bAmount || !bAsOf || !v.last4) return null;
         return { kind: "balance", last4: v.last4, amount: bAmount, asOf: bAsOf, raw: text };
       }
-      const f = { amount: toAmount(v.amount), bank: r.bank || null, last4: v.last4 || null, merchant: (v.merchant || "").trim() || null, date: smsDate(v.date), ref: v.ref || null, payee: null, way: wayName(v.way) };
+      const f = { amount: toAmount(v.amount), bank: r.bank || null, last4: v.last4 || null, merchant: (v.merchant || "").trim() || null, date: smsDate(v.date, fallbackDate), ref: v.ref || null, payee: null, way: wayName(v.way) };
       if (!f.date && fallbackDate) f.date = fallbackDate;
       if (!f.amount || !f.date) return null; // matched but unusable: leave it out rather than guess
       return { kind: r.kind || "debit", ...f, raw: text };
@@ -3468,6 +3955,15 @@ $("expDelete").hidden = false;
     return svg;
   };
   const fmtInr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  // The sign in front of an alert's amount, as set under Configure views → Alert card.
+  const alertSignNode = (isIn, sign) => {
+    const s = sign || alertSign();
+    if (s === "arrow") return smsArrow(isIn);
+    const text = { pm: isIn ? "+ " : "− ", words: isIn ? "Received " : "Paid ", diag: isIn ? "↗ " : "↙ ", none: "" }[s];
+    const span = document.createElement("span");
+    span.textContent = text;
+    return span;
+  };
 
   // Settings → Bank SMS: 1. enable or disable, 2. start date, 3. authenticate.
   const renderSmsPanel = () => {
@@ -3575,15 +4071,7 @@ $("expDelete").hidden = false;
       li.className = "row compact";
       const main = document.createElement("div");
       main.className = "main";
-      const nm = document.createElement("div");
-      nm.className = "nm";
-      nm.replaceChildren(smsArrow(item.kind === "credit"), fmtInr(item.amount));
-      const meta = document.createElement("div");
-      meta.className = "meta";
       const vendor = item.merchant || item.payee || "";
-      const day = new Date(`${item.date}T00:00`).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
-      meta.textContent = [vendor, day].filter(Boolean).join(" · ");
-      main.append(nm, meta);
       const hits = billsMatchingMerchant(vendor);
       if (hits.length) {
         const tag = document.createElement("span");
@@ -3592,6 +4080,10 @@ $("expDelete").hidden = false;
         tag.textContent = hits.length === 1 ? `Recurring · ${hits[0].name}` : "Recurring";
         main.append(tag);
       }
+      let matchedAcc = null;
+      try { matchedAcc = smsMatchAccount(item.last4, item.bank); } catch (e) { matchedAcc = null; }
+      let chip = null;
+      try { chip = bankChipFor(matchedAcc, item.bank); } catch (e) { chip = null; }
       const editAlert = () => smsMark(item);
       const ignoreAlert = () => { if (item.gmailId) gmailSetStatus(item.gmailId, "discarded"); if (item.key.startsWith("g:")) gmailSetStatus(item.key.slice(2), "discarded"); else smsDone(item.key); li.remove(); smsCards.delete(item.key); renderSmsCount(); };
       const mode = alertActions();
@@ -3601,7 +4093,11 @@ $("expDelete").hidden = false;
         iconBtn("plus", "Make entry", "", editAlert),
         iconBtn("x", "Ignore", "x-ignore", ignoreAlert)
       );
-      li.append(main, sourceBadges(item));
+      const edges = alertEdges(item, chip, layoutSaved());
+      main.prepend(alertLayoutNode(item, chip));
+      if (edges.front) li.append(edges.front);
+      li.append(main);
+      if (edges.tail) li.append(edges.tail);
       if (mode !== "swipe") li.append(acts);
       if (mode !== "buttons") attachSwipe(li, editAlert, ignoreAlert);
       li.addEventListener("click", (e) => { if (!e.target.closest(".actions")) li.classList.toggle("touched"); });
@@ -3618,11 +4114,15 @@ $("expDelete").hidden = false;
   // Mark: opens the entry (or credit) form filled from the alert. The alert leaves the list once that entry is saved.
   let smsMarkKey = null;
   let smsMarkAcc = null;
+  let smsMarkGmailId = null;
   const smsMarkDone = () => {
     if (!smsMarkKey) return;
     smsDone(smsMarkKey);
+    // A matched card also carries its Gmail alert; saving the entry must close that one too.
+    if (smsMarkGmailId) gmailSetStatus(smsMarkGmailId, "saved");
     smsMarkKey = null;
     smsMarkAcc = null;
+    smsMarkGmailId = null;
     $("smsDueBox").hidden = true;
     smsRender(allAlerts());
   };
@@ -3754,7 +4254,7 @@ $("expDelete").hidden = false;
   };
   const smsMark = (item) => {
     const isIn = item.kind === "credit";
-    const acc = smsMatchAccount(item.last4);
+    const acc = smsMatchAccount(item.last4, item.bank);
     $("v-sms").hidden = true;
     settingsEl.hidden = true;
     settingsParent = false;
@@ -3774,9 +4274,10 @@ $("expDelete").hidden = false;
     el.merchant.value = item.merchant || item.payee || "";
     el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""})`;
     el.txnId.value = item.ref || "";
-    showTxn(!!item.ref);
+    showTxn(true);
     showNote(!!el.note.value.trim());
     smsMarkKey = item.key;
+    smsMarkGmailId = item.gmailId || null;
     smsMarkAcc = acc ? acc.id : null;
     fillFromMerchant({ keepAcc: true });
     // The way (UPI, Netbanking, Swipe, Cash) and the card or account come from the alert itself.
@@ -3802,13 +4303,80 @@ $("expDelete").hidden = false;
   const smsWayOf = (item) => {
     if (item.way) return item.way;
     const raw = String(item.raw || "");
-    if (/\bUPI\b|\bVPA\b/i.test(raw)) return "UPI";
+    // Card wording wins over a UPI mention: card alerts often quote a UPI reference too.
     if (/net\s?banking/i.test(raw)) return "Netbanking";
     if (/withdrawn/i.test(raw)) return "Cash";
-    if (/\bcard\b/i.test(raw)) return "Swipe";
+    if (/\b(credit|debit)?\s*card\b/i.test(raw)) return "Swipe";
+    if (/\bUPI\b|\bVPA\b/i.test(raw)) return "UPI";
     return null;
   };
-  const smsMatchAccount = (last4) => (last4 ? accountsOf().find((a) => a.last4 && a.last4 === last4) || null : null);
+  // An alert matches an account only when the last 4 digits AND the bank name agree. Digits alone can point at the wrong card.
+  // Bank mark for alert cards: a coloured shape with short text, or a picture the user chose (kept on this phone only).
+  // Shape comes from the account type (card = rectangle, bank = rounded square, cash = circle) unless the user picks one.
+  const BANK_COLORS = { hdfc: "#004C8F", sbi: "#1E63B6", icici: "#B02A30", axis: "#97144D", kotak: "#C8102E", idfc: "#9C1D26", pnb: "#8B1E3F", bob: "#F26522", visa: "#1A1F71", mastercard: "#EB001B", rupay: "#097969" };
+  const BANK_IMG_KEY = "expenses.bankImg.v1";
+  const bankImgs = () => { try { return JSON.parse(localStorage.getItem(BANK_IMG_KEY) || "{}") || {}; } catch (e) { return {}; } };
+  const bankImgSet = (id, url) => {
+    try {
+      const m = bankImgs();
+      if (url) m[id] = url; else delete m[id];
+      localStorage.setItem(BANK_IMG_KEY, JSON.stringify(m));
+      return true;
+    } catch (e) { return false; }
+  };
+  const markWordsOf = (name) => String(name || "").toLowerCase().split(/[^a-z0-9]+/).filter((w) => w && !/^\d+$/.test(w) && !["card", "bank", "credit", "debit", "the", "ltd"].includes(w));
+  const markDefaults = (acc, bankName) => {
+    const key = markWordsOf(bankName || (acc && acc.name))[0] || "";
+    let hash = 0;
+    for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+    const shape = acc && acc.type === "cash" ? "circle" : acc && (acc.type === "debit" || acc.type === "credit") ? "card" : "square";
+    return { shape, color: BANK_COLORS[key] || `hsl(${hash % 360} 45% 38%)`, text: key.slice(0, 2).toUpperCase() };
+  };
+  // Account settings win over the automatic defaults; an empty setting means automatic.
+  const markCfg = (acc, bankName) => {
+    const d = markDefaults(acc, bankName);
+    return {
+      shape: (acc && acc.chipShape) || d.shape,
+      color: (acc && acc.chipColor) || d.color,
+      text: (acc && acc.chipText) || d.text,
+    };
+  };
+  const markEl = (cfg, url) => {
+    const el = document.createElement("span");
+    el.className = "bank-chip";
+    el.setAttribute("aria-hidden", "true");
+    // Fixed shapes: short text is a rounded rectangle of one default size, a picture is a rounded square.
+    const card = !url;
+    const w = card ? 34 : 26;
+    const h = card ? 24 : 26;
+    const radius = card ? "5px" : "7px";
+    // Size is fixed by the shape alone: the text never changes it (box-sizing, nowrap and no min or max width keep it still).
+    el.style.cssText = `position:relative;box-sizing:border-box;overflow:hidden;flex:0 0 ${w}px;width:${w}px;min-width:${w}px;max-width:${w}px;height:${h}px;min-height:${h}px;max-height:${h}px;align-self:center;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;border-radius:${radius};background:${cfg.color};color:#fff;font-size:11px;font-weight:700;letter-spacing:.04em`;
+    // A picture shows the picture alone; the text mark shows its text.
+    el.textContent = url ? "" : cfg.text;
+    if (url) {
+      // If the picture cannot be shown, its image is removed and the text mark stays.
+      const img = document.createElement("img");
+      img.alt = "";
+      img.src = url;
+      img.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:cover";
+      img.onerror = () => img.remove();
+      el.append(img);
+    }
+    return el;
+  };
+  const bankChipFor = (acc, bankName) => {
+    const url = acc ? bankImgs()[acc.id] : null;
+    return markEl(markCfg(acc, bankName), url || null);
+  };
+  const smsMatchAccount = (last4, bank) => {
+    if (!last4) return null;
+    const same = accountsOf().filter((a) => a.last4 && a.last4 === last4);
+    if (!same.length) return null;
+    const words = String(bank || "").toLowerCase().split(/\s+/).filter((w) => w.length > 1 && !["card", "bank", "the"].includes(w));
+    if (!words.length) return same.length === 1 ? same[0] : null;
+    return same.find((a) => words.some((w) => String(a.name || "").toLowerCase().includes(w))) || null;
+  };
   const smsDone = (key) => {
     if (key.startsWith("g:")) { gmailSetStatus(key.slice(2), "saved"); return; }
     smsMarkSeen(key); smsSetPending(smsPending().filter((p) => p.key !== key));
@@ -3827,15 +4395,17 @@ $("expDelete").hidden = false;
     if (!v) { try { v = localStorage.getItem("expenses.entrySource.v1"); } catch (e) { v = null; } }
     return v === "gmail" || v === "sms+gmail";
   };
+  // A saved entry hides at most one pending alert. Matching uses, in order: the bank reference, the amount and
+  // direction, the card or account digits (when both are known), the date (within a day), then the merchant name
+  // and time as tie-breakers. Alerts are handled oldest first, so the same alert gets the same entry each time.
+  // The sync decides which alerts are still open: it sets status to "saved" when an entry exists. The app only shows pending ones.
   const gmailAlerts = () => {
     if (!gmailWanted()) return [];
     const dismissed = gmailDismissed();
-    const saved = db.savedEntries();
-    return db.gmailAlerts()
+    const shown = db.gmailAlerts()
       .filter((a) => a.status === "pending" && !dismissed.has(a.id))
-      .filter((a) => !saved.some((e) => (a.ref && e.txnId && String(e.txnId) === String(a.ref)) ||
-        (e.status === "paid" && (Number(e.amount) === Number(a.amount) || Number(e.billTotal) === Number(a.amount)) && e.date === a.date && (e.direction === "credit") === (a.kind === "credit"))))
-      .map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", amount: a.amount, bank: a.bank, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
+      .sort((x, y) => (Date.parse(x.msgDate) || 0) - (Date.parse(y.msgDate) || 0));
+    return shown.map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", amount: a.amount, bank: a.bank, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
   };
   // The same payment in SMS and in Gmail is shown once: the SMS row, with both badges.
   const dayGapOf = (a, b) => Math.abs(Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 86400000;
@@ -3853,7 +4423,8 @@ $("expDelete").hidden = false;
       const g = gm.find((x) => !used.has(x.key) && sameTxn(s, x));
       if (!g) return s;
       used.add(g.key);
-      return { ...s, gmail: true, gmailId: g.key.slice(2) };
+      // The Gmail side may carry the bank reference the SMS lacks, so the entry form gets it.
+      return { ...s, ref: s.ref || g.ref || null, gmail: true, gmailId: g.key.slice(2) };
     });
     return [...sms, ...gm.filter((g) => !used.has(g.key))];
   };
@@ -4031,6 +4602,22 @@ $("expDelete").hidden = false;
     });
     if (!gmailUnknown.length) { const li = document.createElement("li"); li.className = "note"; li.textContent = "Tap Scan Gmail to look for money messages the rules do not read."; ul.append(li); }
   };
+  // Sync alerts: reads every Gmail alert from the sheet again and redraws the list.
+  $("gmailForceSync").addEventListener("click", async () => {
+    const btn = $("gmailForceSync");
+    const note = $("gmailSyncNote");
+    btn.disabled = true;
+    note.textContent = "Syncing alerts…";
+    try {
+      await db.forceGmailSync();
+      note.textContent = "Synced " + db.gmailAlerts().length + " alert(s) from the sheet.";
+    } catch (e) {
+      note.textContent = "Could not sync: " + ((e && e.message) || "server error");
+    } finally {
+      btn.disabled = false;
+      renderSmsPanel();
+    }
+  });
   $("gmailScan").addEventListener("click", async () => {
     const btn = $("gmailScan");
     btn.disabled = true;
@@ -4391,8 +4978,271 @@ $("expDelete").hidden = false;
   // Loan part payments (slice 5): shown when the category is Loans > Part payment.
   // The Part payment category under Loans and EMI, whichever id it has.
   const isLoanPartCat = (id) => { const c = cat(id); return !!c && c.parentId === "c-loans" && c.name === "Part payment"; };
+  // ---- Nerd area: hidden. Five taps on the profile row open it. Vehicle fields appear on fuel entries only when it is on. ----
+  const NERD_KEY = "expenses.nerd.v1";
+  const nerdOn = () => { try { return localStorage.getItem(NERD_KEY) === "1"; } catch (e) { return false; } };
+  const setNerdOn = (v) => { try { localStorage.setItem(NERD_KEY, v ? "1" : "0"); } catch (e) { /* not kept */ } };
+  const vehiclesList = () => { const v = db.setting("vehicles"); return v && Array.isArray(v.list) ? v.list : []; };
+  const saveVehicles = (list) => db.setSetting("vehicles", { list });
+  // A vehicle: type (car, bike, scooter), optional petname and number, fuel, and optional papers dates.
+  const VEH_TYPES = { car: "Car", bike: "Bike", scooter: "Scooter" };
+  const VEH_FUELS = { petrol: "Petrol", diesel: "Diesel", electric: "Electric", cng: "CNG", na: "N/A" };
+  const VEH_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const vehFuelKey = (f) => {
+    if (f === "ev") return "electric";
+    const hit = Object.keys(VEH_FUELS).find((k) => k === f || VEH_FUELS[k].toLowerCase() === String(f || "").toLowerCase());
+    return hit || "petrol";
+  };
+  const vehFuelLabel = (v) => VEH_FUELS[vehFuelKey(v.fuel)];
+  // Shown in pickers: petname (or the type when there is none), then the number.
+  const vehLabel = (v) => [v.name || VEH_TYPES[v.type] || "Vehicle", v.number].filter(Boolean).join(" · ");
+  const fmtDay = (s) => { const p = String(s || "").split("-"); return p.length === 3 ? `${Number(p[2])} ${VEH_MONTHS[Number(p[1]) - 1]} ${p[0]}` : String(s || ""); };
+  const vehPapers = (v) => {
+    const parts = [];
+    if (v.regYear) parts.push(`Reg. ${v.regYear}`);
+    if (v.pucUntil) parts.push(`PUC till ${fmtDay(v.pucUntil)}`);
+    if (v.insuranceTill) parts.push(`Insurance till ${fmtDay(v.insuranceTill)}`);
+    if (v.lastService) parts.push(`Last service ${fmtDay(v.lastService)}`);
+    return parts.length ? parts.join(" · ") : "No papers added yet";
+  };
+  let editingVehId = null;
+  const vehFormRead = () => ({
+    type: $("nerdVehType").value,
+    name: $("nerdVehPet").value.trim(),
+    number: $("nerdVehNum").value.replace(/\s+/g, "").toUpperCase(),
+    fuel: $("nerdVehFuel").value,
+    pucUntil: $("nerdVehPuc").value || "",
+    regYear: $("nerdVehReg").value.trim(),
+    insuranceTill: $("nerdVehIns").value || "",
+    lastService: $("nerdVehSvc").value || "",
+  });
+  const vehFormReset = () => {
+    editingVehId = null;
+    ["nerdVehPet", "nerdVehNum", "nerdVehPuc", "nerdVehReg", "nerdVehIns", "nerdVehSvc"].forEach((id) => { $(id).value = ""; });
+    $("nerdVehType").value = "scooter";
+    $("nerdVehFuel").value = "petrol";
+    $("nerdVehAdd").textContent = "Add vehicle";
+  };
+  const vehFormFill = (v) => {
+    editingVehId = v.id;
+    $("nerdVehType").value = VEH_TYPES[v.type] ? v.type : "scooter";
+    $("nerdVehPet").value = v.name || "";
+    $("nerdVehNum").value = v.number || "";
+    $("nerdVehFuel").value = vehFuelKey(v.fuel);
+    $("nerdVehPuc").value = v.pucUntil || "";
+    $("nerdVehReg").value = v.regYear || "";
+    $("nerdVehIns").value = v.insuranceTill || "";
+    $("nerdVehSvc").value = v.lastService || "";
+    $("nerdVehAdd").textContent = "Save vehicle";
+    $("nerdStatus").hidden = true;
+    $("nerdVehPet").focus();
+  };
+  // Odometer check: the reading must not be lower than this vehicle's last reading.
+  const fuelCheck = () => {
+    if (!nerdOn() || $("fuelBox").hidden) return { error: null };
+    const vehId = $("fuelVeh").value;
+    const odo = pplNum($("fuelOdo").value);
+    if (!vehId) return { error: "Choose the vehicle, or add one in the nerd area." };
+    const isFuel = addCatPicker.value() === "s-fuel";
+    if (isFuel && (odo === null || odo <= 0)) return { error: "Enter the odometer reading." };
+    if (!isFuel && odo === null) return { error: null };
+    const last = Math.max(0, ...state.expenses.filter((x) => x.vehicleId === vehId && x.id !== editingExpId && Number(x.odo) > 0).map((x) => Number(x.odo)));
+    if (last && odo < last) return { error: `The odometer is lower than the last reading (${last} km).` };
+    return { error: null };
+  };
+  const fuelRead = () => {
+    if (!nerdOn() || $("fuelBox").hidden) return {};
+    const isFuel = addCatPicker.value() === "s-fuel";
+    return { vehicleId: $("fuelVeh").value || null, odo: pplNum($("fuelOdo").value), litres: isFuel ? pplNum($("fuelLitres").value) : null };
+  };
+  const syncFuelBox = () => {
+    const box = $("fuelBox");
+    const cat = addCatPicker.value();
+    box.hidden = !(nerdOn() && VEHICLE_CAT_IDS.has(cat));
+    $("fuelLitresWrap").hidden = cat !== "s-fuel";
+    if (box.hidden) return;
+    const sel = $("fuelVeh");
+    const keep = sel.value;
+    const list = vehiclesList();
+    sel.innerHTML = list.map((v) => `<option value="${escHtml(v.id)}">${escHtml(vehLabel(v))}</option>`).join("") || `<option value="">No vehicles yet</option>`;
+    if (list.some((v) => v.id === keep)) sel.value = keep;
+  };
+  $("addCat").addEventListener("change", syncFuelBox);
+  // Nerd arena: off by default. Five taps on the Settings heading turn it on, like developer options. Its checkbox turns it off again and hides its card.
+  const syncNerdCard = () => {
+    $("nerdCard").hidden = !nerdOn();
+    $("nerdOn").checked = nerdOn();
+  };
+  const vehById = (id) => vehiclesList().find((x) => x.id === id);
+  const vehYearStats = (v) => {
+    const year = String(new Date().getFullYear());
+    const mine = state.expenses.filter((x) => x.vehicleId === v.id && x.status !== "due" && x.status !== "skipped" && String(x.date || "").startsWith(year));
+    return { year, count: mine.length, total: mine.reduce((a, x) => a + Number(x.billTotal || x.amount || 0), 0) };
+  };
+  const vehFormError = (v) => {
+    if (v.regYear && !/^\d{4}$/.test(v.regYear)) return "Registration year should be four digits, like 2019.";
+    if (v.number && vehiclesList().some((x) => x.id !== editingVehId && x.number === v.number)) return "A vehicle with this number is already added.";
+    return "";
+  };
+  const renderNerd = () => {
+    syncNerdCard();
+    const box = $("nerdVehicles");
+    box.textContent = "";
+    const list = vehiclesList();
+    if (!list.length) {
+      const none = document.createElement("p");
+      none.className = "note";
+      none.textContent = "No vehicles yet.";
+      box.append(none);
+    }
+    list.forEach((v) => {
+      const st = vehYearStats(v);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "set-row";
+      const name = document.createElement("span");
+      name.textContent = vehLabel(v);
+      const info = document.createElement("span");
+      info.className = "note";
+      info.textContent = `${vehFuelLabel(v)} · ${st.year}: ${money(st.total)}`;
+      const chev = document.createElement("span");
+      chev.className = "chev";
+      chev.textContent = "›";
+      btn.append(name, info, chev);
+      btn.addEventListener("click", () => openVehicle(v.id));
+      box.append(btn);
+    });
+  };
+  let vehCurrent = null;
+  let vehRemoveArmed = false;
+  const renderVehicle = () => {
+    const v = vehById(vehCurrent);
+    if (!v) return false;
+    $("vehTitle").textContent = vehLabel(v);
+    const st = vehYearStats(v);
+    const rows = [
+      ["Type", VEH_TYPES[v.type] || "Not set"],
+      ["Number", v.number || "Not added"],
+      ["Fuel", vehFuelLabel(v)],
+      ["Registration year", v.regYear || "Not added"],
+      ["PUC valid till", v.pucUntil ? fmtDay(v.pucUntil) : "Not added"],
+      ["Insurance valid till", v.insuranceTill ? fmtDay(v.insuranceTill) : "Not added"],
+      ["Last service", v.lastService ? fmtDay(v.lastService) : "Not added"],
+      [`Spent in ${st.year}`, `${money(st.total)} in ${plural(st.count, "entry")}`],
+    ];
+    const box = $("vehDetails");
+    box.textContent = "";
+    rows.forEach(([k, val]) => {
+      const row = document.createElement("div");
+      row.className = "set-row";
+      const a = document.createElement("span");
+      a.textContent = k;
+      const b = document.createElement("span");
+      b.className = "note";
+      b.textContent = val;
+      row.append(a, b);
+      box.append(row);
+    });
+    return true;
+  };
+  const openVehicle = (id) => {
+    vehCurrent = id;
+    vehRemoveArmed = false;
+    $("vehRemoveText").textContent = "Remove vehicle";
+    if (!renderVehicle()) return;
+    $("v-vehicles").hidden = true;
+    $("v-vehicle").hidden = false;
+  };
+  // Vehicles main page: the list and Add vehicle. Back from it returns to Settings.
+  const openVehicles = () => {
+    renderNerd();
+    $("v-vehicle").hidden = true;
+    $("v-vehform").hidden = true;
+    closeSettings();
+    settingsParent = true;
+    $("v-vehicles").hidden = false;
+  };
+  $("nerdVehiclesOpen").addEventListener("click", openVehicles);
+  $("vehiclesClose").addEventListener("click", () => { $("v-vehicles").hidden = true; returnToSettings(); });
+  $("vehClose").addEventListener("click", () => { $("v-vehicle").hidden = true; openVehicles(); });
+  $("vehEdit").addEventListener("click", () => {
+    const v = vehById(vehCurrent);
+    if (!v) return;
+    $("v-vehicle").hidden = true;
+    vehFormFill(v);
+    $("vehFormTitle").textContent = "Edit vehicle";
+    $("v-vehform").hidden = false;
+  });
+  $("vehRemove").addEventListener("click", () => {
+    if (!vehRemoveArmed) { vehRemoveArmed = true; $("vehRemoveText").textContent = "Tap again to remove"; return; }
+    saveVehicles(vehiclesList().filter((x) => x.id !== vehCurrent));
+    if (editingVehId === vehCurrent) vehFormReset();
+    vehCurrent = null;
+    vehRemoveArmed = false;
+    $("v-vehicle").hidden = true;
+    openVehicles();
+  });
+  // Closing the form returns to the vehicle it was editing, or to the Vehicles page after adding.
+  const closeVehForm = () => {
+    const wasEdit = editingVehId;
+    vehFormReset();
+    $("v-vehform").hidden = true;
+    if (wasEdit && vehById(vehCurrent)) { renderVehicle(); $("v-vehicle").hidden = false; }
+    else openVehicles();
+  };
+  $("nerdVehNew").addEventListener("click", () => {
+    vehFormReset();
+    $("vehFormTitle").textContent = "Add vehicle";
+    $("nerdStatus").hidden = true;
+    $("v-vehicles").hidden = true;
+    $("v-vehform").hidden = false;
+  });
+  $("nerdVehAdd").addEventListener("click", () => {
+    const msg = $("nerdStatus");
+    const v = vehFormRead();
+    msg.hidden = false;
+    const err = vehFormError(v);
+    if (err) { msg.textContent = err; return; }
+    if (editingVehId) {
+      saveVehicles(vehiclesList().map((x) => (x.id === editingVehId ? { ...x, ...v } : x)));
+      msg.textContent = `Saved ${vehLabel(v)}.`;
+    } else {
+      saveVehicles([...vehiclesList(), { id: "v" + Date.now().toString(36), ...v }]);
+      msg.textContent = `Added ${vehLabel(v)}.`;
+    }
+    vehFormReset();
+    renderNerd();
+  });
+  $("nerdVehCancel").addEventListener("click", closeVehForm);
+  $("nerdClose").addEventListener("click", closeVehForm);
+  $("nerdOn").addEventListener("change", () => { setNerdOn($("nerdOn").checked); renderNerd(); syncFuelBox(); });
+  gearBtn.addEventListener("click", renderNerd);
+  // Short message shown when the nerd arena is turned on, like developer options.
+  let nerdToastTimer = null;
+  const showNerdToast = (msg) => {
+    const t = $("nerdToast");
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(nerdToastTimer);
+    nerdToastTimer = setTimeout(() => { t.hidden = true; }, 3500);
+  };
+  // Five taps within four seconds on the Settings heading turn the nerd arena on. Once it is on, the taps do nothing.
+  let nerdTaps = [];
+  $("settingsTitle").addEventListener("click", () => {
+    if (nerdOn()) return;
+    const now = Date.now();
+    nerdTaps = nerdTaps.filter((t) => now - t < 4000).concat(now);
+    if (nerdTaps.length < 5) return;
+    nerdTaps = [];
+    setNerdOn(true);
+    renderNerd();
+    syncFuelBox();
+    showNerdToast("Nerd arena is enabled");
+  });
+  syncNerdCard();
+
   const syncLoanPart = () => {
-    const isPart = isLoanPartCat(catFrom(addForm.elements));
+    const isPart = isLoanPartCat(addCatPicker.value());
     const box = $("loanPartBox");
     box.hidden = !isPart;
     if (!isPart) return;
@@ -4420,6 +5270,8 @@ $("expDelete").hidden = false;
     if (sp.error) return setStatus(sp.error, true);
     const people = owedBoxOn() ? pplCompute(amount) : null;
     if (people && people.error) return setStatus(people.error, true);
+    const fuelErr = fuelCheck().error;
+    if (fuelErr) return setStatus(fuelErr, true);
     const data = {
       name,
       amount,
@@ -4434,13 +5286,14 @@ $("expDelete").hidden = false;
       merchant: el.merchant.value.trim(),
       eventId: el.event.value || null,
       note: el.note.value.trim(),
-      txnId: el.txnId.value.trim() || null, // optional: lets bank or Gmail records be matched later
+      txnId: el.txnId.value.trim() || manualTxnId(date), // a bank reference if given, otherwise a made-up ID
       status: "paid",
       direction: entryDirection === "credit" ? "credit" : "expense",
       recurringId: null,
       dueDay: null,
       createdAt: Date.now(),
     };
+    Object.assign(data, fuelRead());
     // A part payment on a loan: the principal part reduces that loan (slice 5).
     if (!$("loanPartBox").hidden && $("loanPartSel").value) {
       const loanRec = state.recurring.find((r) => r.id === $("loanPartSel").value && r.loan);
@@ -6081,6 +6934,7 @@ $("expDelete").hidden = false;
         data.billingDate = el.billingDate.value;
         data.statementDay = Number(el.billingDate.value.slice(8, 10));
         data.dueAfterDays = Number(el.dueAfter.value);
+        data.cutoffTime = el.cutoffTime.value || "23:59";
       }
     }
     $("payAdd").disabled = true;
@@ -6175,7 +7029,12 @@ $("expDelete").hidden = false;
     nameI.maxLength = 60;
     nameI.required = true;
     nameI.value = a.name;
-    form.append(field("Name", nameI));
+    const lab = (text, input) => { const l = document.createElement("label"); l.append(text, input); return l; };
+    const nameRow = document.createElement("div");
+    nameRow.className = "wide";
+    nameRow.style.cssText = "display:grid;gap:8px;grid-template-columns:1fr 120px";
+    nameRow.append(lab("Name", nameI));
+    form.append(nameRow);
     const last4I = document.createElement("input");
     last4I.type = "text";
     last4I.maxLength = 4;
@@ -6183,10 +7042,13 @@ $("expDelete").hidden = false;
     last4I.autocomplete = "off";
     last4I.placeholder = "e.g. 5678";
     last4I.value = a.last4 || "";
-    form.append(field("Last 4 digits (optional, matches bank SMS)", last4I));
+    nameRow.append(lab("Last 4 (optional)", last4I));
+    const markUI = bankMarkSection(a);
+    form.append(markUI.el);
     let balI = null;
     let asI = null;
     let bankSel = null;
+    let cycleI = null;
     if (a.type === "debit") {
       bankSel = document.createElement("select");
       const banks = accountsOf().filter((b) => b.type === "bank");
@@ -6204,10 +7066,64 @@ $("expDelete").hidden = false;
       asI = document.createElement("input");
       asI.type = "date";
       asI.value = a.asOf || localDate();
-      form.append(
-        field(a.type === "credit" ? "Outstanding on the as-of date (₹)" : "Balance on the as-of date (₹)", balI),
-        field("As of", asI)
-      );
+      // Amount and date share one line; the amount label says "on the as-of date", so the date needs no label.
+      const amtRow = document.createElement("div");
+      amtRow.className = "wide";
+      amtRow.style.cssText = "display:grid;gap:8px;grid-template-columns:1fr 1fr;align-items:end";
+      asI.setAttribute("aria-label", "As of date");
+      amtRow.append(lab(a.type === "credit" ? "Outstanding on the as-of date (₹)" : "Balance on the as-of date (₹)", balI), asI);
+      form.append(amtRow);
+    }
+    if (a.type === "credit") {
+      const fmt12 = (hhmm) => {
+        const [h, m] = String(hhmm || "").split(":").map(Number);
+        if (isNaN(h) || isNaN(m)) return "";
+        return (h % 12 || 12) + ":" + String(m).padStart(2, "0") + (h < 12 ? " am" : " pm");
+      };
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const cyc = { day: a.statementDay ? Number(a.statementDay) : null, time: a.cutoffTime || "23:59" };
+      const row = document.createElement("div");
+      row.className = "wide";
+      row.style.cssText = "display:grid;gap:8px;grid-template-columns:2fr 1fr;align-items:end";
+      const cycleBox = document.createElement("input");
+      cycleBox.type = "text";
+      cycleBox.readOnly = true;
+      cycleBox.style.cursor = "pointer";
+      cycleBox.setAttribute("aria-label", "Statement day and cutoff. Tap to change.");
+      const showCycle = () => { cycleBox.value = cyc.day ? cyc.day + " \\ " + fmt12(cyc.time) : ""; };
+      const dueI = document.createElement("input");
+      dueI.type = "number"; dueI.min = "1"; dueI.max = "60"; dueI.step = "1"; dueI.inputMode = "numeric";
+      dueI.value = a.dueAfterDays || "";
+      // Date and time picker, opened by tapping the box. OK puts the day and time into the box.
+      const panel = document.createElement("div");
+      panel.className = "wide";
+      panel.hidden = true;
+      panel.style.cssText = "display:grid;gap:8px;grid-template-columns:1fr auto auto;align-items:end";
+      const dt = document.createElement("input");
+      dt.type = "datetime-local";
+      const okBtn = button("OK", "primary", "button");
+      const cancelPick = button("Cancel", "ghost", "button");
+      panel.append(lab("Date and time", dt), cancelPick, okBtn);
+      cycleBox.addEventListener("click", () => {
+        const t = localDate().split("-").map(Number);
+        const dim = new Date(t[0], t[1], 0).getDate();
+        const day = Math.min(cyc.day || 1, dim);
+        dt.value = t[0] + "-" + pad2(t[1]) + "-" + pad2(day) + "T" + cyc.time;
+        panel.hidden = false;
+      });
+      cancelPick.addEventListener("click", () => { panel.hidden = true; });
+      okBtn.addEventListener("click", () => {
+        if (!dt.value) return;
+        const [d, tm] = dt.value.split("T");
+        cyc.day = Number(d.slice(8, 10));
+        cyc.time = tm.slice(0, 5);
+        showCycle();
+        panel.hidden = true;
+      });
+      showCycle();
+      row.append(lab("Statement day", cycleBox), lab("Due after (days)", dueI));
+      form.append(row, panel);
+      cycleI = { cyc, dueI };
     }
     const acts = document.createElement("div");
     acts.className = "acts";
@@ -6229,6 +7145,16 @@ $("expDelete").hidden = false;
         data.asOf = asI.value || localDate();
       }
       if (bankSel) data.linkedBankId = bankSel.value || null;
+      if (cycleI) {
+        const sd = cycleI.cyc.day;
+        if (!(sd >= 1 && sd <= 31)) return setStatus("Tap Statement day and pick the date and time.", true);
+        const dd = Number(cycleI.dueI.value);
+        if (!(dd >= 1 && dd <= 60)) return setStatus("Enter the due days, from 1 to 60.", true);
+        data.statementDay = sd;
+        data.cutoffTime = cycleI.cyc.time;
+        data.dueAfterDays = dd;
+      }
+      Object.assign(data, markUI.read());
       const ok = await write(() => payCol.doc(a.id).update(data), "Could not save the changes.");
       if (ok === null) return;
       Object.assign(a, data);
@@ -6238,6 +7164,138 @@ $("expDelete").hidden = false;
       renderAll();
     });
     return form;
+  };
+
+  // Bank mark settings and picture for one account. The settings are saved with the account; the picture stays on this phone.
+  const bankMarkSection = (a) => {
+    const wrap = document.createElement("div");
+    wrap.className = "wide";
+    wrap.style.cssText = "display:flex;flex-direction:column;gap:8px;margin:8px 0;min-width:0";
+    const labelled = (text, input) => {
+      const l = document.createElement("label");
+      const sp = document.createElement("span");
+      sp.textContent = text;
+      l.append(sp, input);
+      return l;
+    };
+    const colorI = document.createElement("input");
+    colorI.type = "color";
+    colorI.value = a.chipColor || markDefaults(a).color.replace(/^hsl.*$/, "#1E63B6");
+    colorI.style.cssText = "width:56px;height:36px;padding:2px;border-radius:8px";
+    const textI = document.createElement("input");
+    textI.type = "text";
+    textI.maxLength = 4;
+    textI.placeholder = "e.g. HDFC";
+    textI.value = a.chipText || "";
+
+    // Text preview sits on the settings line; the picture preview sits beside the picture buttons.
+    const textPrev = document.createElement("div");
+    textPrev.style.cssText = "display:flex;align-items:center";
+    const picPrev = document.createElement("div");
+    picPrev.style.cssText = "display:flex;align-items:center";
+    const refresh = () => {
+      const cfg = { shape: null, color: colorI.value, text: textI.value.trim().slice(0, 4).toUpperCase() || markDefaults(a).text };
+      const pic = bankImgs()[a.id] || null;
+      textPrev.textContent = "";
+      textPrev.append(markEl(cfg, null));
+      picPrev.textContent = "";
+      if (pic) picPrev.append(markEl(cfg, pic));
+    };
+    [colorI, textI].forEach((i) => i.addEventListener("input", refresh));
+
+    // Picture: from the gallery, or cleared. The crop sliders appear once a picture is chosen.
+    const note = document.createElement("p");
+    note.className = "note";
+    note.hidden = true;
+    const say = (msg) => { note.textContent = msg; note.hidden = false; };
+    const pick = document.createElement("input");
+    pick.type = "file";
+    pick.accept = "image/*";
+    pick.hidden = true;
+    const btnPick = button("Gallery", "ghost", "button");
+    const btnRemove = button("Clear", "ghost", "button");
+    const crop = document.createElement("div");
+    crop.hidden = true;
+    crop.style.cssText = "display:grid;gap:8px;justify-items:start";
+    const cv = document.createElement("canvas");
+    cv.width = 160;
+    cv.height = 160;
+    cv.style.cssText = "width:160px;height:160px;border-radius:12px;background:var(--line)";
+    const range = (min, max, step, val) => {
+      const r = document.createElement("input");
+      r.type = "range";
+      r.min = min; r.max = max; r.step = step; r.value = val;
+      r.style.width = "100%";
+      return r;
+    };
+    const zoom = range(1, 3, 0.01, 1);
+    const panX = range(-100, 100, 1, 0);
+    const panY = range(-100, 100, 1, 0);
+    const useBtn = button("Use this picture", "primary", "button");
+    let srcImg = null;
+    // Draws the square crop chosen by the sliders onto a canvas of the given size.
+    const drawCrop = (ctx, size) => {
+      const w = srcImg.naturalWidth;
+      const h = srcImg.naturalHeight;
+      const side = Math.min(w, h) / Number(zoom.value);
+      const sx = (w - side) * (Number(panX.value) + 100) / 200;
+      const sy = (h - side) * (Number(panY.value) + 100) / 200;
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(srcImg, sx, sy, side, side, 0, 0, size, size);
+    };
+    const redraw = () => { if (srcImg) drawCrop(cv.getContext("2d"), 160); };
+    [zoom, panX, panY].forEach((r) => r.addEventListener("input", redraw));
+    const loadPic = (blob) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        srcImg = img;
+        zoom.value = 1; panX.value = 0; panY.value = 0;
+        crop.hidden = false;
+        redraw();
+        URL.revokeObjectURL(url);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); say("That is not a picture this phone can open."); };
+      img.src = url;
+    };
+    btnPick.addEventListener("click", () => pick.click());
+    pick.addEventListener("change", () => { if (pick.files[0]) loadPic(pick.files[0]); pick.value = ""; });
+    useBtn.addEventListener("click", () => {
+      if (!srcImg) return;
+      const out = document.createElement("canvas");
+      out.width = 96;
+      out.height = 96;
+      drawCrop(out.getContext("2d"), 96);
+      if (!bankImgSet(a.id, out.toDataURL("image/png"))) return say("Could not keep the picture on this phone.");
+      crop.hidden = true;
+      srcImg = null;
+      say("Picture kept on this phone.");
+      refresh();
+    });
+    btnRemove.addEventListener("click", () => {
+      bankImgSet(a.id, null);
+      crop.hidden = true;
+      srcImg = null;
+      say("Picture cleared. The text mark is used.");
+      refresh();
+    });
+    crop.append(cv, labelled("Zoom", zoom), labelled("Left and right", panX), labelled("Up and down", panY), useBtn);
+    const picRow = document.createElement("div");
+    picRow.style.cssText = "display:flex;align-items:center;gap:8px;flex-wrap:wrap";
+    picRow.append(btnPick, btnRemove, picPrev, pick);
+    const markRow = document.createElement("div");
+    markRow.style.cssText = "display:grid;grid-template-columns:56px 1fr auto;gap:8px;align-items:end";
+    markRow.append(labelled("Colour", colorI), labelled("Short text", textI), textPrev);
+    wrap.append(markRow, picRow, crop, note);
+    refresh();
+    return {
+      el: wrap,
+      read: () => ({
+        chipShape: null,
+        chipColor: colorI.value || null,
+        chipText: textI.value.trim().slice(0, 4).toUpperCase() || null,
+      }),
+    };
   };
 
   // Confirm step for closing or deleting an account.
@@ -6405,6 +7463,7 @@ $("expDelete").hidden = false;
       data.billingDate = el.billingDate.value;
       data.statementDay = Number(el.billingDate.value.slice(8, 10));
       data.dueAfterDays = Number(el.dueAfter.value);
+      data.cutoffTime = el.cutoffTime.value || "23:59";
     }
     if (type === "debit") data.linkedBankId = el.linkedBank.value;
     const last4 = el.last4.value.trim();
@@ -7500,7 +8559,9 @@ $("expDelete").hidden = false;
         return;
       }
       if ((x.accId || x.receivedIn) !== id) return;
-      if (isCredit(x) || isSettle(x)) out.inflow += amt; else out.outflow += amt;
+      if (isCredit(x) || isSettle(x)) { out.inflow += amt; return; }
+      // A split bill leaves the account in full. The amount kept as your expense is only your share.
+      out.outflow += Number(x.billTotal || amt);
     });
     return out;
   };
@@ -7521,6 +8582,12 @@ $("expDelete").hidden = false;
   const cardOwed = (a) => {
     const f = flowsOf(a.id, a.asOf || "");
     return Number(a.openingBalance || 0) + f.outflow - f.inflow;
+  };
+  // What the card has been spent on in the current billing cycle only. Falls back to the full owed amount when no statement day is set.
+  const cardCycleSpent = (a) => {
+    const p = cyclePeriod(a, 0);
+    if (!p) return cardOwed(a);
+    return ledgerRows(a, p.keyFrom, p.keyTo).rows.reduce((s, r) => s + r.outflow, 0);
   };
 
   const balRow = (name, detail, amount, tone, indent) => {
@@ -7574,7 +8641,8 @@ $("expDelete").hidden = false;
     if (balView === "combined") {
       box.append(balRow(`Banks (${banks.length})`, "Balance across all bank accounts", money(banks.reduce((s, a) => s + bankBalance(a), 0)), "pos", false));
       box.append(balRow(`Cash pots (${cashPots.length})`, "Cash in hand, all pots", money(cashPots.reduce((s, a) => s + bankBalance(a), 0)), "pos", false));
-      box.append(balRow(`Cards (${cards.length})`, "Owed across all credit cards", money(owedTotal), owedTotal > 0 ? "neg" : "", false));
+      const cycleTotal = cards.reduce((s, a) => s + cardCycleSpent(a), 0);
+      box.append(balRow(`Cards (${cards.length})`, "Spent this billing cycle, all credit cards", money(cycleTotal), cycleTotal > 0 ? "neg" : "", false));
       if (debits.length) {
         const spent = debits.reduce((s, d) => {
           const bank = accs.find((b) => b.id === d.linkedBankId);
@@ -7602,8 +8670,8 @@ $("expDelete").hidden = false;
       });
     });
     cards.forEach((a) => {
-      const owed = cardOwed(a);
-      box.append(pickable(balRow(a.name, "Credit card · owed so far", money(owed), owed > 0 ? "neg" : "", false), a));
+      const spent = cardCycleSpent(a);
+      box.append(pickable(balRow(a.name, "Credit card · spent this billing cycle", money(spent), spent > 0 ? "neg" : "", false), a));
     });
     debits
       .filter((d) => !accs.some((b) => b.id === d.linkedBankId && (b.type === "bank" || b.type === "cash")))
@@ -7644,19 +8712,24 @@ $("expDelete").hidden = false;
     return isCredit(x) || isSettle(x) ? { inflow: amt, outflow: 0 } : { inflow: 0, outflow: amt };
   };
 
-  const ledgerRows = (a) => {
+
+  // Sort key of an entry: its date and time, so a cutoff time can split one day.
+  const keyOf = (x) => (x.date || "") + " " + (x.time || "00:00");
+  // Entries of one account between two sort keys (both optional), oldest first. Never before the account's start date.
+  const ledgerRows = (a, keyFrom, keyTo) => {
     const isCard = a.type === "credit";
     const debitIds = new Set(isCard ? [] : debitsOf(a).map((d) => d.id));
-    const from = a.asOf || "";
-    const today = localDate();
     const rows = [];
     state.expenses.forEach((x) => {
       const d = x.date || "";
-      if (d < from || d > today) return;
+      if (a.asOf && d < a.asOf) return;
+      const k = keyOf(x);
+      if (keyFrom !== undefined && k <= keyFrom) return;
+      if (keyTo !== undefined && k > keyTo) return;
       const e = effectOn(x, a, debitIds);
       if (e) rows.push({ x, date: d, time: x.time || "", ...e });
     });
-    rows.sort((p, q) => (p.date + p.time).localeCompare(q.date + q.time));
+    rows.sort((p, q) => keyOf(p.x).localeCompare(keyOf(q.x)));
     return { rows, isCard, opening: Number(a.openingBalance || 0) };
   };
 
@@ -7711,27 +8784,100 @@ $("expDelete").hidden = false;
     return svg;
   };
 
-  const openLedger = (id) => {
-    const a = accountsOf().find((x) => x.id === id);
+  // ---- Filter view: period (month for banks and cash, billing cycle for cards) and date sort ----
+  const LED_SORT_KEY = "expenses.ledgerSort.v1";
+  let ledSortDesc = true; // newest first unless the user picks oldest first
+  try { ledSortDesc = localStorage.getItem(LED_SORT_KEY) !== "oldest"; } catch (e) { ledSortDesc = true; }
+  let ledAcc = null; // the account open in the filter view
+  let ledOffset = 0; // 0 = this period, -1 = the one before. Nothing further back.
+
+  const addYM = (y, m, k) => { const t = y * 12 + (m - 1) + k; return { y: Math.floor(t / 12), m: (t % 12) + 1 }; };
+  const ymd = (y, m, d) => y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const shiftDay = (s, k) => new Date(Date.parse(s + "T00:00:00Z") + k * 86400000).toISOString().slice(0, 10);
+
+  // Calendar month, for bank accounts and cash pots (the whole of each day counts).
+  const monthPeriod = (off) => {
+    const [y, m] = localDate().split("-").map(Number);
+    const p = addYM(y, m, off);
+    const start = ymd(p.y, p.m, 1);
+    const end = ymd(p.y, p.m, daysIn(p.y, p.m));
+    return { start: start, end: end, keyFrom: shiftDay(start, -1) + " 99:99", keyTo: end + " 99:99", label: monthLabel(start.slice(0, 7)) };
+  };
+  // A card's billing cycle: from just after the cutoff on one statement day to the cutoff on the next.
+  // Null when the card has no statement day.
+  const cyclePeriod = (a, off) => {
+    const sd = Number(a.statementDay || (a.billingDate ? a.billingDate.slice(8, 10) : 0));
+    if (!sd) return null;
+    const cut = /^\d{2}:\d{2}$/.test(a.cutoffTime || "") ? a.cutoffTime : "23:59";
+    const today = localDate();
+    const [y, m] = today.split("-").map(Number);
+    const stmt = (p) => ymd(p.y, p.m, Math.min(sd, daysIn(p.y, p.m)));
+    let cur = { y: y, m: m };
+    if (stmt(cur) < today) cur = addYM(y, m, 1); // this cycle ends at the next statement day
+    const end = addYM(cur.y, cur.m, off);
+    const endS = stmt(end);
+    const startS = stmt(addYM(end.y, end.m, -1));
+    return {
+      start: shiftDay(startS, 1), end: endS,
+      keyFrom: startS + " " + cut, keyTo: endS + " " + cut,
+      label: dayLabel(shiftDay(startS, 1)) + " – " + dayLabel(endS) + " · cutoff " + cut,
+    };
+  };
+  const periodOf = (a, off) => (a.type === "credit" && cyclePeriod(a, off)) || monthPeriod(off);
+  const noCycleNote = (a) => (a.type === "credit" && !cyclePeriod(a, 0) ? "No statement day set for this card, so the calendar month is shown." : "");
+
+  // Effect of one entry on the balance: a bank's balance rises with money in; a card's owed amount rises with spending.
+  const ledDelta = (r, isCard) => (isCard ? r.outflow - r.inflow : r.inflow - r.outflow);
+  // The balance (or amount owed on a card) at the end of a day, for banks. Counted from the account's start date.
+  const balAt = (a, day) => balanceOn(a, day);
+  // The balance at the start of a period: the start balance plus every entry before the period's start key.
+  const openingFor = (a, period) => {
+    const base = Number(a.openingBalance || 0);
+    if (a.asOf && period.start <= a.asOf) return base;
+    const { rows, isCard } = ledgerRows(a, undefined, period.keyFrom);
+    return base + rows.reduce((s, r) => s + ledDelta(r, isCard), 0);
+  };
+
+  const renderLedger = () => {
+    const a = accountsOf().find((x) => x.id === ledAcc);
     if (!a) return;
-    const { rows, isCard, opening } = ledgerRows(a);
+    const today = localDate();
+    const isCard = a.type === "credit";
+    const period = periodOf(a, ledOffset);
+    const opening = openingFor(a, period);
+    const { rows } = ledgerRows(a, period.keyFrom, period.keyTo);
     let inSum = 0, outSum = 0, run = opening;
     const lines = rows.map((r) => {
       inSum += r.inflow; outSum += r.outflow;
-      run += isCard ? r.outflow - r.inflow : r.inflow - r.outflow;
+      run += ledDelta(r, isCard);
       return { ...r, run };
     });
-    const shown = isCard ? cardOwed(a) : bankBalance(a);
+    const before = !!a.asOf && period.end < a.asOf;
+    const endDay = period.end > today ? today : period.end;
     const computed = isCard ? opening + outSum - inSum : opening + inSum - outSum;
+    const shown = isCard ? computed : balAt(a, endDay);
+
     $("ledgerTitle").textContent = a.name;
-    $("ledNowLabel").textContent = isCard ? "Owed now" : "Balance now";
+    $("ledNowLabel").textContent = isCard ? "Owed at cutoff" : "Balance at end";
     $("ledOpen").textContent = money(opening);
     $("ledIn").textContent = money(inSum);
     $("ledOut").textContent = money(outSum);
     $("ledNow").textContent = money(shown);
-    $("ledCheck").textContent = Math.abs(computed - shown) < 0.005
-      ? "Checked: opening " + money(opening) + (isCard ? " + spent − paid" : " + in − out") + " = " + money(shown) + ", the same as the Balances tab" + (a.asOf ? ", counting entries from " + dayLabel(a.asOf) : "") + "."
-      : "Does not add up: the entries give " + money(computed) + " but the balance shows " + money(shown) + ". Check the list below.";
+    $("ledCheck").textContent = before
+      ? "This period is before the account's start date."
+      : isCard
+        ? "Owed at the cutoff on " + dayLabel(period.end) + ": opening " + money(opening) + " + spent − paid = " + money(shown) + "."
+        : Math.abs(computed - shown) < 0.005
+          ? "Checked: opening " + money(opening) + " + in − out = " + money(shown) + ", the same as the balance on " + dayLabel(endDay) + (a.asOf ? ", counting from " + dayLabel(a.asOf) : "") + "."
+          : "Does not add up: the entries give " + money(computed) + " but the balance shows " + money(shown) + ". Check the list below.";
+
+    $("ledPeriod").textContent = period.label;
+    $("ledPeriodNote").textContent = noCycleNote(a);
+    $("ledPrev").disabled = ledOffset <= -1;
+    $("ledNext").disabled = ledOffset >= 0;
+    $("ledSort").textContent = ledSortDesc ? "↓ Newest first" : "↑ Oldest first";
+    $("ledSort").setAttribute("aria-label", "Sort by date, currently " + (ledSortDesc ? "newest first" : "oldest first") + ". Tap to change.");
 
     // Pie: spending only, so card payments and cash withdrawals are left out.
     const byCat = new Map();
@@ -7743,9 +8889,10 @@ $("expDelete").hidden = false;
     $("ledPie").textContent = "";
     $("ledPie").append(pieSvg([...byCat].map(([label, value]) => ({ label, value })).sort((p, q) => q.value - p.value)) || "No spending yet.");
 
-    // Trend: spending per month, last 12 months.
+    // Trend: spending per month, last 12 months, from the start date (not limited to the period).
+    const all = ledgerRows(a, undefined, today + " 99:99").rows;
     const byMonth = new Map();
-    rows.forEach((r) => {
+    all.forEach((r) => {
       if (isMove(r.x) || !r.outflow) return;
       const k = r.date.slice(0, 7);
       byMonth.set(k, (byMonth.get(k) || 0) + r.outflow);
@@ -7757,13 +8904,14 @@ $("expDelete").hidden = false;
 
     const list = $("ledList");
     list.textContent = "";
-    if (!lines.length) {
+    const shownLines = ledSortDesc ? lines.slice().reverse() : lines;
+    if (!shownLines.length) {
       const empty = document.createElement("li");
       empty.className = "empty";
-      empty.textContent = "No entries since the balance started.";
+      empty.textContent = before ? "This period is before the account started." : "No entries in this period.";
       list.append(empty);
     }
-    lines.slice().reverse().forEach((r) => {
+    shownLines.forEach((r) => {
       const li = document.createElement("li");
       li.className = "led-row";
       const left = document.createElement("div");
@@ -7785,7 +8933,14 @@ $("expDelete").hidden = false;
       li.append(left, amt, runEl);
       list.append(li);
     });
+  };
 
+  const openLedger = (id) => {
+    const a = accountsOf().find((x) => x.id === id);
+    if (!a) return;
+    ledAcc = id;
+    ledOffset = 0;
+    renderLedger();
     $("v-balances").hidden = true;
     $("v-ledger").hidden = false;
     $("v-ledger").scrollIntoView({ block: "start" });
@@ -7796,6 +8951,13 @@ $("expDelete").hidden = false;
     renderBalances();
   };
   $("ledgerBack").addEventListener("click", closeLedger);
+  $("ledPrev").addEventListener("click", () => { if (ledOffset > -1) { ledOffset -= 1; renderLedger(); } });
+  $("ledNext").addEventListener("click", () => { if (ledOffset < 0) { ledOffset += 1; renderLedger(); } });
+  $("ledSort").addEventListener("click", () => {
+    ledSortDesc = !ledSortDesc;
+    try { localStorage.setItem(LED_SORT_KEY, ledSortDesc ? "newest" : "oldest"); } catch (e) { /* per-viewer convenience only */ }
+    renderLedger();
+  });
 
   $("balView").addEventListener("change", (e) => {
     balView = e.target.value === "combined" ? "combined" : "each";
@@ -7894,8 +9056,22 @@ $("expDelete").hidden = false;
     if (ok === null) return;
     items.forEach(([, id, data]) => state.categories.push({ id, ...data }));
   };
+  // Vehicle costs under Transport. Each can be tagged with a vehicle.
+  const VEHICLE_SUBS = [["s-challan", "Challan (fine)"], ["s-parking", "Parking"], ["s-toll", "Toll"], ["s-insurance", "Insurance"], ["s-puc", "PUC and fitness"], ["s-wash", "Wash and cleaning"], ["s-regtax", "Registration and tax"]];
+  const VEHICLE_CAT_IDS = new Set(["s-fuel", "s-vehicle", ...VEHICLE_SUBS.map(([id]) => id)]);
+  const ensureVehicleSubs = async () => {
+    if (!state.categories.some((c) => c.id === "c-transport")) return;
+    const items = VEHICLE_SUBS
+      .filter(([id, name]) => !state.categories.some((c) => c.id === id || (c.parentId === "c-transport" && c.name === name)))
+      .map(([id, name], i) => ["categories", id, { name, parentId: "c-transport", order: 60 + i }]);
+    if (!items.length) return;
+    const ok = await write(() => db.seedMany(items), "Could not add the vehicle categories.");
+    if (ok === null) return;
+    items.forEach(([, id, data]) => state.categories.push({ id, ...data }));
+  };
   const ensureLoanSetup = async () => {
     await ensureLoanSubs();
+    await ensureVehicleSubs();
     const snap = await write(() => loanSetupDoc.get(), "Could not check loan setup.");
     if (!snap || snap.exists) return;
     const items = [];
