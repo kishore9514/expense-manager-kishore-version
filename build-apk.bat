@@ -23,16 +23,21 @@ if not defined SDK_DIR goto :missing_sdk
 echo Android SDK: "%SDK_DIR%"
 echo.
 
-if not exist "%SDK_DIR%\platforms\android-37\android.jar" (
+REM Android Studio may install API 37 platform packages as android-37.0 or android-37.1.
+set "API37_JAR="
+if exist "%SDK_DIR%\platforms\android-37\android.jar" set "API37_JAR=%SDK_DIR%\platforms\android-37\android.jar"
+if not defined API37_JAR if exist "%SDK_DIR%\platforms\android-37.0\android.jar" set "API37_JAR=%SDK_DIR%\platforms\android-37.0\android.jar"
+if not defined API37_JAR if exist "%SDK_DIR%\platforms\android-37.1\android.jar" set "API37_JAR=%SDK_DIR%\platforms\android-37.1\android.jar"
+
+if not defined API37_JAR (
     echo ERROR: Android SDK Platform API 37 was not found.
-    echo Expected file:
-    echo "%SDK_DIR%\platforms\android-37\android.jar"
-    echo.
-    echo In Android Studio SDK Manager, install Android 17 API 37,
-    echo click Apply, and wait for the installation to complete.
-    echo Then close and reopen Command Prompt and run this script again.
+    echo Checked android-37, android-37.0 and android-37.1.
+    echo Install Android 17 API 37 using Android Studio SDK Manager.
     goto :fail
 )
+
+echo Found Android 17 platform: "%API37_JAR%"
+echo.
 
 echo [1/4] Installing dependencies...
 call npm ci --ignore-scripts
