@@ -55,7 +55,6 @@
   </div>
   <div class="setup-field">
     <label class="sec-check"><input type="checkbox" id="secBio" disabled> Also unlock with fingerprint or face</label>
-    <p class="note" id="secBioNote"></p>
   </div>
   <div class="setup-field">
     <label for="secTimeout">Lock when the app has been in the background</label>
@@ -248,6 +247,11 @@
           <textarea name="note" maxlength="300" rows="2" placeholder="e.g. Shared with family"></textarea>
         </label>
         <div class="wide" id="addSplit"></div>
+        <div class="wide" id="fuelBox" hidden>
+          <label>Vehicle <select id="fuelVeh"></select></label>
+          <label>Odometer (km) <input id="fuelOdo" type="number" inputmode="numeric" min="0" step="1"></label>
+          <label id="fuelLitresWrap">Litres (optional) <input id="fuelLitres" type="number" inputmode="decimal" min="0" step="0.01"></label>
+        </div>
         <div class="wide" id="loanPartBox" hidden>
           <label>Loan this part payment reduces
             <select id="loanPartSel"></select>
@@ -449,7 +453,7 @@
     <ul class="list" id="recList"></ul>
   </section>
   <section id="v-settings" class="float" role="dialog" aria-label="Settings" hidden>
-    <div class="float-head"><h2>Settings</h2><button type="button" class="ghost" id="settingsClose">Close</button></div>
+    <div class="float-head"><h2 id="settingsTitle">Settings</h2><button type="button" class="ghost" id="settingsClose">Close</button></div>
 
     <div class="set-card">
       <h3>Profile</h3>
@@ -490,6 +494,12 @@
       <h3>Cards and banks</h3>
       <button type="button" class="set-row" data-go="gearAcc"><span>Accounts</span><span class="chev">›</span></button>
       <button type="button" class="set-row" data-go="gearWays"><span>Ways to pay</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card" id="nerdCard" hidden>
+      <h3>Nerd arena</h3>
+      <label class="set-row"><span>Nerd arena on</span><input type="checkbox" id="nerdOn"></label>
+      <button type="button" class="set-row" id="nerdVehiclesOpen"><span>Vehicles</span><span class="chev">›</span></button>
     </div>
 
     <div class="set-card">
@@ -569,6 +579,50 @@
     <div class="float-head"><h2>Configure views</h2><button type="button" class="ghost" id="viewsClose">Close</button></div>
     <div class="views" id="viewsList"></div>
   </section>
+  <section id="v-alertdesign" class="float" role="dialog" aria-label="Alert card designer" hidden>
+    <div class="float-head"><h2>Alert card designer</h2><button type="button" class="ghost" id="alertDesignClose">Close</button></div>
+    <div class="view-card">
+      <p class="note">Pick a size, then choose what goes in each place. The card style stays the same. Sample data only.</p>
+      <div class="acts" id="alertDesignSizes"></div>
+    </div>
+    <div class="view-card"><h3 class="view-group">Preview</h3><ul class="list" id="alertDesignPreview"></ul></div>
+    <div class="view-card" style="display:flex;gap:8px">
+      <select id="alertDesignSign" aria-label="Amount sign" style="flex:1 1 0;min-width:0"><option value="arrow">Small arrows</option><option value="pm">+ and −</option><option value="words">Received and Paid</option><option value="diag">↗ and ↙</option><option value="none">None</option></select>
+      <select id="alertDesignActions" aria-label="Action buttons" style="flex:1 1 0;min-width:0"><option value="both">Buttons and swipe</option><option value="buttons">Buttons only</option><option value="swipe">Swipe only</option></select>
+    </div>
+    <div class="view-card"><h3 class="view-group">What goes where</h3><div id="alertDesignPalette"></div></div>
+    <p class="note" id="alertDesignStatus"></p>
+    <div class="acts"><button type="button" class="ghost" id="alertDesignReset">Reset to default</button><button type="button" id="alertDesignSave">Save</button></div>
+  </section>
+  <div id="nerdToast" role="status" hidden style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:50;max-width:90%;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
+  <section id="v-vehicles" class="float" role="dialog" aria-label="Vehicles" hidden>
+    <div class="float-head"><h2>Vehicles</h2><button type="button" class="ghost" id="vehiclesClose">Close</button></div>
+    <div class="set-card"><div id="nerdVehicles"></div></div>
+    <div class="acts"><button type="button" id="nerdVehNew">Add vehicle</button></div>
+  </section>
+  <section id="v-vehicle" class="float" role="dialog" aria-label="Vehicle" hidden>
+    <div class="float-head"><h2 id="vehTitle">Vehicle</h2><button type="button" class="ghost" id="vehClose">Close</button></div>
+    <div class="set-card" id="vehDetails"></div>
+    <div class="set-card">
+      <button type="button" class="set-row" id="vehEdit"><span>Edit details and papers</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" id="vehRemove"><span id="vehRemoveText">Remove vehicle</span><span class="chev">›</span></button>
+    </div>
+  </section>
+  <section id="v-vehform" class="float" role="dialog" aria-label="Add or edit vehicle" hidden>
+    <div class="float-head"><h2 id="vehFormTitle">Add vehicle</h2><button type="button" class="ghost" id="nerdClose">Close</button></div>
+    <div class="view-card">
+      <label class="set-row"><span>Type</span><select id="nerdVehType"><option value="car">Car</option><option value="bike">Bike</option><option value="scooter" selected>Scooter</option></select></label>
+      <label class="set-row"><span>Petname (optional)</span><input id="nerdVehPet" type="text" placeholder="e.g. Blue Activa, Office car"></label>
+      <label class="set-row"><span>Vehicle number (optional)</span><input id="nerdVehNum" type="text" autocapitalize="characters" placeholder="e.g. KA01AB1234"></label>
+      <label class="set-row"><span>Fuel</span><select id="nerdVehFuel"><option value="petrol">Petrol</option><option value="diesel">Diesel</option><option value="electric">Electric</option><option value="cng">CNG</option><option value="na">N/A</option></select></label>
+      <label class="set-row"><span>PUC valid till (optional)</span><input id="nerdVehPuc" type="date"></label>
+      <label class="set-row"><span>Registration year (optional)</span><input id="nerdVehReg" type="text" inputmode="numeric" maxlength="4" placeholder="e.g. 2019"></label>
+      <label class="set-row"><span>Insurance valid till (optional)</span><input id="nerdVehIns" type="date"></label>
+      <label class="set-row"><span>Last service (optional)</span><input id="nerdVehSvc" type="date"></label>
+      <div class="acts"><button type="button" class="ghost" id="nerdVehCancel">Cancel</button><button type="button" id="nerdVehAdd">Add vehicle</button></div>
+      <p class="note" id="nerdStatus" hidden></p>
+    </div>
+  </section>
   <section id="v-export" class="float" role="dialog" aria-label="Export and backup" hidden>
     <div class="float-head"><h2>Export and backup</h2><button type="button" class="ghost" id="exportClose">Close</button></div>
     <div class="view-card">
@@ -627,7 +681,8 @@
     <details class="sms-unknown" id="smsUnknownBox" hidden><summary></summary><ul id="smsUnknownList"></ul></details>
     <div class="set-card" id="gmailScanCard">
       <h3>Gmail messages not read yet</h3>
-      <div class="acts"><button type="button" class="ghost" id="gmailScan">Scan Gmail</button></div>
+      <div class="acts"><button type="button" class="ghost" id="gmailScan">Scan Gmail</button><button type="button" class="ghost" id="gmailForceSync">Sync alerts</button></div>
+      <p class="note" id="gmailSyncNote"></p>
       <ul class="list" id="gmailScanList"></ul>
     </div>
     <p class="note">Alerts appear under This month. + makes an entry from one. Tap an alert, then × to ignore it.</p>
@@ -663,6 +718,12 @@
     </div>
   </section>
 
+  <!-- WHAT'S NEW (shown once after an install or upgrade) -->
+  <section id="v-release" class="float" role="dialog" aria-labelledby="releaseTitle" hidden>
+    <div class="float-head"><h2 id="releaseTitle"></h2></div>
+    <ul class="note" id="releaseList" style="margin:0;padding-left:18px;display:grid;gap:6px"></ul>
+    <div class="acts"><button type="button" id="releaseClose">Got it</button></div>
+  </section>
   <!-- ABOUT (from Settings → About). Version and developer details come from APP_INFO in the script. -->
   <section id="v-about" class="float" role="dialog" aria-label="About" hidden>
     <div class="float-head"><h2>About</h2><button type="button" class="ghost" id="aboutClose">Close</button></div>
@@ -762,6 +823,9 @@
           <label class="wide">Or pick the due date
             <input type="date" name="dueDate">
           </label>
+          <label>Cutoff time (later payments count in the next cycle)
+            <input type="time" name="cutoffTime" value="23:59">
+          </label>
           <p class="note wide" id="dueCalc" hidden></p>
         </div>
       </div>
@@ -828,6 +892,9 @@
         </label>
         <label>Due after (days)
           <input type="number" name="dueAfter" min="1" max="60" step="1" inputmode="numeric">
+        </label>
+        <label>Cutoff time (later payments count in the next cycle)
+          <input type="time" name="cutoffTime" value="23:59">
         </label>
       </div>
       <div class="pay wide" id="accDebit" hidden>
@@ -992,6 +1059,15 @@
   </section>
   <section id="v-ledger" hidden>
     <div class="ledger-head"><button type="button" class="ghost" id="ledgerBack">← Balances</button><h2 id="ledgerTitle"></h2></div>
+    <div class="ledger-tools">
+      <div class="period-bar">
+        <button type="button" class="ghost" id="ledPrev" aria-label="Previous period">‹</button>
+        <span id="ledPeriod"></span>
+        <button type="button" class="ghost" id="ledNext" aria-label="Next period">›</button>
+      </div>
+      <button type="button" class="ghost" id="ledSort"></button>
+    </div>
+    <p class="note" id="ledPeriodNote"></p>
     <div class="summary">
       <div><span class="k">Opening</span><strong id="ledOpen">₹0</strong></div>
       <div><span class="k">Money in</span><strong id="ledIn">₹0</strong></div>

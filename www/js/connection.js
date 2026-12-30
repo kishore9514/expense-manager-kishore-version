@@ -210,7 +210,11 @@ function makeDb(report) {
     if (outbox.length || !online()) return;
     try {
       // Only Gmail alerts changed since the last copy are downloaded; the rest of the copy is kept.
-      const since = cache.gmailSyncAt || 0;
+      // One full copy after the sheet cleanup (so deleted alerts leave the phone), then only changes, as before.
+      const FULL_KEY = "expenses.gmailFullCopy.v1";
+      let fullDone = false;
+      try { fullDone = localStorage.getItem(FULL_KEY) === "1"; } catch (e) { fullDone = true; }
+      const since = fullDone ? (cache.gmailSyncAt || 0) : 0;
       const all = await call("api_getAll", since || undefined);
       if (outbox.length) return;
       if (since && Array.isArray(all.gmailAlerts)) {
@@ -219,6 +223,7 @@ function makeDb(report) {
         all.gmailAlerts = [...byId.values()];
       }
       Object.keys(all).forEach((name) => { cache[name] = all[name]; });
+      if (!fullDone) { try { localStorage.setItem("expenses.gmailFullCopy.v1", "1"); } catch (e) { /* the full copy repeats next time */ } }
       loaded = true;
       lastError = "";
       lastSync = Date.now();
@@ -320,8 +325,21 @@ function makeDb(report) {
     get pending() { return outbox.length; },
     // Reads the whole list from the sheet now (the refresh button).
     sync() { return refresh(); },
+    // Reads every Gmail alert from the sheet again, not only the changes (the sync alerts button).
+    forceGmailSync() {
+      try { localStorage.removeItem("expenses.gmailFullCopy.v1"); } catch (e) { /* the next refresh still reads all */ }
+      cache.gmailSyncAt = 0;
+      return refresh();
+    },
     // Saves a bank alert's status ('saved' or 'discarded') in the sheet, so every phone shares it.
-    setAlertStatus(id, status) { enqueue("api_setAlertStatus", [id, status]); },
+    setAlertStatus(id, status) {
+      // A saved or discarded alert leaves this phone's copy at once; the sheet deletes its row.
+      if (status === "saved" || status === "discarded") {
+        cache.gmailAlerts = (cache.gmailAlerts || []).filter((a) => String(a.id) !== String(id));
+        emitAll();
+      }
+      enqueue("api_setAlertStatus", [id, status]);
+    },
     // Rules: scan Gmail for unread money messages, and save a rule to the sheet (both wait for the server).
     scanGmail() { return call("api_gmailUnknown"); },
     saveRule(row) { return call("api_addParserRule", row); },
