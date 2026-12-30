@@ -2,11 +2,12 @@
 // Biometrics are an extra way to unlock. The PIN always remains available as the fallback.
 import { BiometricAuth, AndroidBiometryStrength } from '@aparajita/capacitor-biometric-auth';
 
-// Only strong biometrics count. Weak face unlock on some Android devices is not accepted.
+// Weak (Class 2) biometrics are accepted so that face unlock works on phones that offer it to apps.
+// Some of these can be fooled more easily than a fingerprint. The PIN remains the fallback.
 export async function biometricAvailable() {
   try {
     const info = await BiometricAuth.checkBiometry();
-    return { available: !!info.strongBiometryIsAvailable, reason: info.reason || '' };
+    return { available: !!info.isAvailable, reason: info.reason || '' };
   } catch (e) {
     return { available: false, reason: String((e && e.message) || e) };
   }
@@ -22,7 +23,7 @@ export async function biometricPrompt(reason) {
       cancelTitle: 'Use PIN',
       allowDeviceCredential: false,
       iosFallbackTitle: '',
-      androidBiometryStrength: AndroidBiometryStrength.strong,
+      androidBiometryStrength: AndroidBiometryStrength.weak,
     });
     return true;
   } catch (e) {
