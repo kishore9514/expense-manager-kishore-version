@@ -4330,7 +4330,10 @@ $("expDelete").hidden = false;
     let hash = 0;
     for (const ch of key) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
     const shape = acc && acc.type === "cash" ? "circle" : acc && (acc.type === "debit" || acc.type === "credit") ? "card" : "square";
-    return { shape, color: BANK_COLORS[key] || `hsl(${hash % 360} 45% 38%)`, text: key.slice(0, 2).toUpperCase() };
+    // The short text is the first 4 characters of the name, up to its first space (fewer if the word is shorter).
+    const firstWord = String(bankName || (acc && acc.name) || "").trim().split(/\s+/)[0] || "";
+    const text = (firstWord.slice(0, 4) || key.slice(0, 4)).toUpperCase();
+    return { shape, color: BANK_COLORS[key] || `hsl(${hash % 360} 45% 38%)`, text };
   };
   // Account settings win over the automatic defaults; an empty setting means automatic.
   const markCfg = (acc, bankName) => {
@@ -4424,7 +4427,19 @@ $("expDelete").hidden = false;
       if (!g) return s;
       used.add(g.key);
       // The Gmail side may carry the bank reference the SMS lacks, so the entry form gets it.
-      return { ...s, ref: s.ref || g.ref || null, gmail: true, gmailId: g.key.slice(2) };
+      // The Gmail email is the richer source, so its details win; the SMS fills whatever the email lacks.
+      return {
+        ...s,
+        amount: g.amount ?? s.amount,
+        date: g.date || s.date,
+        time: s.time || null,
+        merchant: g.merchant || s.merchant || null,
+        ref: g.ref || s.ref || null,
+        bank: g.bank || s.bank,
+        last4: g.last4 || s.last4,
+        gmail: true,
+        gmailId: g.key.slice(2),
+      };
     });
     return [...sms, ...gm.filter((g) => !used.has(g.key))];
   };
@@ -5317,8 +5332,9 @@ $("expDelete").hidden = false;
     if (prev) {
       // Keep the link to its recurring bill and its status; only the details change.
       Object.assign(data, { status: prev.status, recurringId: prev.recurringId ?? null, dueDay: prev.dueDay ?? null, createdAt: prev.createdAt || Date.now() });
-      if (people) Object.assign(data, { amount: people.mine, billTotal: amount });
-      else data.billTotal = null;
+      // The expense is always the whole amount paid. The share is kept only for the owed records.
+      if (people) Object.assign(data, { amount, shareOf: people.mine });
+      else Object.assign(data, { billTotal: null, shareOf: null });
       $("addBtn").disabled = true;
       const saved = await write(() => expCol.doc(prev.id).update(data), "Could not save the changes.");
       $("addBtn").disabled = false;
@@ -5355,7 +5371,8 @@ $("expDelete").hidden = false;
       }
       return;
     }
-    const pf = people ? { amount: people.mine, billTotal: amount } : {};
+    // The expense is always the whole amount paid. The share is kept only for the owed records.
+    const pf = people ? { shareOf: people.mine } : {};
     $("addBtn").disabled = true;
     const ref = await write(() => expCol.add({ ...data, ...pf, by: window.myTag() }), "Could not record the expense.");
     $("addBtn").disabled = false;
