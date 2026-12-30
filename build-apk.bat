@@ -13,14 +13,27 @@ if errorlevel 1 goto :missing_node
 where java >nul 2>&1
 if errorlevel 1 goto :missing_java
 
-if not defined ANDROID_HOME goto :missing_sdk
+REM Resolve Android SDK from environment variables, then Windows default.
+if defined ANDROID_HOME set "SDK_DIR=%ANDROID_HOME%"
+if not defined SDK_DIR if defined ANDROID_SDK_ROOT set "SDK_DIR=%ANDROID_SDK_ROOT%"
+if not defined SDK_DIR if exist "%LOCALAPPDATA%\Android\Sdk\platforms" set "SDK_DIR=%LOCALAPPDATA%\Android\Sdk"
 
-if not exist "%ANDROID_HOME%\platforms\android-37\android.jar" (
-    echo ERROR: Android SDK Platform 37 is not installed.
+if not defined SDK_DIR goto :missing_sdk
+
+echo Android SDK: "%SDK_DIR%"
+echo.
+
+if not exist "%SDK_DIR%\platforms\android-37\android.jar" (
+    echo ERROR: Android SDK Platform API 37 was not found.
+    echo Expected file:
+    echo "%SDK_DIR%\platforms\android-37\android.jar"
+    echo.
+    echo In Android Studio SDK Manager, install Android 17 API 37,
+    echo click Apply, and wait for the installation to complete.
+    echo Then close and reopen Command Prompt and run this script again.
     goto :fail
 )
 
-echo.
 echo [1/4] Installing dependencies...
 call npm ci --ignore-scripts
 if errorlevel 1 goto :fail
@@ -60,7 +73,7 @@ echo ERROR: Build completed but APK was not found.
 goto :fail
 
 :missing_node
-echo ERROR: Install Node.js LTS first and reopen Command Prompt.
+echo ERROR: Install a supported Node.js LTS release and reopen Command Prompt.
 goto :fail
 
 :missing_java
@@ -68,7 +81,7 @@ echo ERROR: Install JDK 21 and configure PATH.
 goto :fail
 
 :missing_sdk
-echo ERROR: Set ANDROID_HOME to your Android SDK folder.
+echo ERROR: Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT.
 goto :fail
 
 :fail
