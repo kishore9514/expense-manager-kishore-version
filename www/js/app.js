@@ -2703,6 +2703,7 @@ window.startExpenseApp = async () => {
   // Older records (one per bill, with sourceId) are read as one share and merged the next time they are touched.
   const sharesOf = (d) => {
     if (d.shares && typeof d.shares === "object") return d.shares;
+    if (d.mode === "loan") return { ["loan-" + d.id]: { amount: Number(d.amount) || 0, mode: "loan", date: d.date } };
     return d.sourceId ? { [d.sourceId]: { amount: Number(d.amount) || 0, mode: d.mode, value: d.value } } : {};
   };
   const sharesTotal = (sh) => Math.round(Object.values(sh).reduce((t, s) => t + Number(s.amount || 0), 0) * 100) / 100;
@@ -2712,7 +2713,7 @@ window.startExpenseApp = async () => {
   };
   const makeOwedFromForm = (entryId, people, date) => {
     const want = people ? people.others : [];
-    const recs = db.owed().filter((d) => !d.removed && d.mode !== "loan");
+    const recs = db.owed().filter((d) => !d.removed);
     const used = new Set();
     want.forEach((o) => {
       const name = canonicalName(o.name);
@@ -2730,7 +2731,10 @@ window.startExpenseApp = async () => {
       const sh = { ...sharesOf(d) }; delete sh[entryId]; saveShares(d, sh);
     });
     // Someone in this split may still have separate records from before. Combine them into one (repayments move too).
-    const names = new Set(want.map((o) => o.name.trim().toLowerCase()));
+    combineOwed(want.map((o) => o.name));
+  };
+  const combineOwed = (people) => {
+    const names = new Set(people.map((n) => n.trim().toLowerCase()));
     const plan = owedMergePlan().filter((g) => names.has(String(g.name || "").trim().toLowerCase()));
     if (plan.length) applyOwedMerge(plan).then(() => renderOwed());
   };
@@ -2791,7 +2795,7 @@ window.startExpenseApp = async () => {
   // ---- Tidy up: merge older per-bill owed records into one record per person. Check first, then Apply. A backup is saved first. ----
   const owedMergePlan = () => {
     const groups = new Map();
-    db.owed().filter((d) => !d.removed && d.mode !== "loan").forEach((d) => {
+    db.owed().filter((d) => !d.removed).forEach((d) => {
       const k = String(d.name || "").trim().toLowerCase();
       if (!k) return;
       if (!groups.has(k)) groups.set(k, []);
@@ -2885,9 +2889,11 @@ window.startExpenseApp = async () => {
       const sub = document.createElement("div");
       sub.className = "sub";
       const paid = owedPaid(d.id);
-      sub.textContent = d.mode === "loan"
-        ? `lent on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`
-        : `from a ${money(d.bill)} bill on ${d.date || ""}${paid > 0 ? ` · ${money(paid)} repaid so far` : ""}`;
+      const count = Object.keys(sharesOf(d)).length;
+      const from = count > 1 ? `${count} entries since ${d.date || ""} · tap the name for details`
+        : d.mode === "loan" ? `lent on ${d.date || ""}`
+        : `from a ${money(d.bill)} bill on ${d.date || ""}`;
+      sub.textContent = from + (paid > 0 ? ` · ${money(paid)} repaid so far` : "");
       const detail = document.createElement("div");
       detail.hidden = true;
       detail.style.cssText = "display:grid;gap:3px;margin-top:4px;font-size:12px";
@@ -2898,7 +2904,8 @@ window.startExpenseApp = async () => {
         const lines = [];
         Object.entries(sharesOf(d)).forEach(([eid, sh]) => {
           const x = state.expenses.find((e) => e.id === eid);
-          lines.push([x ? x.date : "", `${x ? (x.merchant || x.note || "Bill") : "Bill"} · share ${money(sh.amount)}`]);
+          if (sh.mode === "loan") lines.push([sh.date || "", `lent ${money(sh.amount)}`]);
+          else lines.push([x ? x.date : "", `${x ? (x.merchant || x.note || "Bill") : "Bill"} · share ${money(sh.amount)}`]);
         });
         state.expenses.filter((x) => settlesOf(x).some((s) => s.id === d.id)).forEach((x) => {
           const amt = settlesOf(x).filter((s) => s.id === d.id).reduce((t, s) => t + Number(s.amount || 0), 0);
@@ -2934,7 +2941,11 @@ window.startExpenseApp = async () => {
     if (!name) return setStatus("Enter the friend's name.", true);
     if (amount === null || amount <= 0) return setStatus("Enter the amount lent, above 0.", true);
     const id = "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    db.setOwed(id, { name, amount, bill: amount, date, sourceId: null, mode: "loan", value: null, removed: false });
+    const share = { amount, mode: "loan", date };
+    const same = openOwed().find((d) => sameName(d.name, name));
+    if (same) saveShares(same, { ...sharesOf(same), ["loan-" + id]: share });
+    else db.setOwed(id, { name, shares: { ["loan-" + id]: share }, amount, bill: amount, date, sourceId: null, mode: "loan", value: null, removed: false });
+    combineOwed([name]);
     $("owedAddName").value = "";
     $("owedAddAmt").value = "";
     $("owedAddDate").value = "";
