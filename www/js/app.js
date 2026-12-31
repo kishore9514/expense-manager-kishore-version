@@ -2729,6 +2729,10 @@ window.startExpenseApp = async () => {
       if (used.has(d.id) || sharesOf(d)[entryId] === undefined) return;
       const sh = { ...sharesOf(d) }; delete sh[entryId]; saveShares(d, sh);
     });
+    // Someone in this split may still have separate records from before. Combine them into one (repayments move too).
+    const names = new Set(want.map((o) => o.name.trim().toLowerCase()));
+    const plan = owedMergePlan().filter((g) => names.has(String(g.name || "").trim().toLowerCase()));
+    if (plan.length) applyOwedMerge(plan).then(() => renderOwed());
   };
 
   // ---- Repayments: one credit, paid back by one or more people. Each person's amount reduces their owed record. ----
