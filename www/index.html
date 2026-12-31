@@ -2,9 +2,11 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
 <title>Monthly Expenses</title>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Figtree:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="css/app.css">
 <script src="js/unlock.js"></script>
 </head>
@@ -659,7 +661,6 @@
   </div>
 
   <!-- BANK SMS (from Settings → Expenses → Bank SMS). Order: 1. enable or disable, 2. start date, 3. authenticate. -->
-  <style>.sms-card .acts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .sms-card .acts button { width: 100%; height: 42px; min-height: 42px; box-sizing: border-box; padding: 0 12px; margin-top: 0; }</style>
   <section id="v-sms" class="float" role="dialog" aria-label="Bank SMS" hidden>
     <div class="float-head"><h2>Bank alerts</h2><button type="button" class="ghost" id="smsClose">Close</button></div>
     <div class="set-card">
