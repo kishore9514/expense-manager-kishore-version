@@ -16,6 +16,19 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    // Redraw the page when the window gets focus back, for example after the face unlock prompt closes.
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && getBridge() != null) {
+            final android.view.View page = getBridge().getWebView();
+            page.postDelayed(() -> {
+                page.requestLayout();
+                page.invalidate();
+            }, 100);
+        }
+    }
+
     // Tell the page the SMS permission answer, so it can show the reader or a "not allowed" note.
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
