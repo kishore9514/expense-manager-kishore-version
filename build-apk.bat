@@ -15,10 +15,20 @@ if errorlevel 1 goto :missing_java
 
 if not defined ANDROID_HOME goto :missing_sdk
 
-if not exist "%ANDROID_HOME%\platforms\android-37\android.jar" (
+rem Android SDK Platform 37 may be installed under any of these directory names.
+set "ANDROID_PLATFORM_FOUND="
+for %%P in (android-37 android-37.0 android-37.1) do (
+    if exist "%ANDROID_HOME%\platforms\%%P\android.jar" set "ANDROID_PLATFORM_FOUND=%%P"
+)
+
+if not defined ANDROID_PLATFORM_FOUND (
     echo ERROR: Android SDK Platform 37 is not installed.
+    echo Checked: android-37, android-37.0, android-37.1
+    echo SDK path: "%ANDROID_HOME%"
     goto :fail
 )
+
+echo Found Android SDK Platform 37: %ANDROID_PLATFORM_FOUND%
 
 echo.
 echo [1/4] Installing dependencies...
