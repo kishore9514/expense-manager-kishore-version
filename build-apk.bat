@@ -13,24 +13,33 @@ if errorlevel 1 goto :missing_node
 where java >nul 2>&1
 if errorlevel 1 goto :missing_java
 
-if not defined ANDROID_HOME goto :missing_sdk
+REM Resolve Android SDK from environment variables, then Windows default.
+if defined ANDROID_HOME set "SDK_DIR=%ANDROID_HOME%"
+if not defined SDK_DIR if defined ANDROID_SDK_ROOT set "SDK_DIR=%ANDROID_SDK_ROOT%"
+if not defined SDK_DIR if exist "%LOCALAPPDATA%\Android\Sdk\platforms" set "SDK_DIR=%LOCALAPPDATA%\Android\Sdk"
 
-rem Android SDK Platform 37 may be installed under any of these directory names.
-set "ANDROID_PLATFORM_FOUND="
+if not defined SDK_DIR goto :missing_sdk
+
+echo Android SDK: "%SDK_DIR%"
+echo.
+
+REM Android Studio may install API 37 platform packages as android-37.0 or android-37.1.
+set "API37_JAR="
 for %%P in (android-37 android-37.0 android-37.1) do (
-    if exist "%ANDROID_HOME%\platforms\%%P\android.jar" set "ANDROID_PLATFORM_FOUND=%%P"
+    if not defined API37_JAR if exist "%SDK_DIR%\platforms\%%P\android.jar" set "API37_JAR=%SDK_DIR%\platforms\%%P\android.jar"
 )
 
-if not defined ANDROID_PLATFORM_FOUND (
-    echo ERROR: Android SDK Platform 37 is not installed.
-    echo Checked: android-37, android-37.0, android-37.1
-    echo SDK path: "%ANDROID_HOME%"
+if not defined API37_JAR (
+    echo ERROR: Android SDK Platform API 37 was not found.
+    echo Checked android-37, android-37.0 and android-37.1.
+    echo SDK path: "%SDK_DIR%"
+    echo Install Android 17 API 37 using Android Studio SDK Manager.
     goto :fail
 )
 
-echo Found Android SDK Platform 37: %ANDROID_PLATFORM_FOUND%
-
+echo Found Android 17 platform: "%API37_JAR%"
 echo.
+
 echo [1/4] Installing dependencies...
 call npm ci --ignore-scripts
 if errorlevel 1 goto :fail
@@ -70,15 +79,15 @@ echo ERROR: Build completed but APK was not found.
 goto :fail
 
 :missing_node
-echo ERROR: Install Node.js LTS first and reopen Command Prompt.
+echo ERROR: Install a supported Node.js LTS release and reopen Command Prompt.
 goto :fail
 
 :missing_java
-echo ERROR: Install JDK 21 first and configure PATH.
+echo ERROR: Install JDK 21 and configure PATH.
 goto :fail
 
 :missing_sdk
-echo ERROR: Set ANDROID_HOME to your Android SDK folder.
+echo ERROR: Android SDK not found. Set ANDROID_HOME or ANDROID_SDK_ROOT.
 goto :fail
 
 :fail
