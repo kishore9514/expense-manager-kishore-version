@@ -30,6 +30,7 @@ export async function biometricPrompt(reason) {
       allowDeviceCredential: false,
       iosFallbackTitle: '',
       androidBiometryStrength: AndroidBiometryStrength.weak,
+      androidConfirmationRequired: false,
     });
     await settle();
     return true;
