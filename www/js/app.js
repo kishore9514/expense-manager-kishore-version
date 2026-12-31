@@ -2666,8 +2666,8 @@ window.startExpenseApp = async () => {
       x.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
       x.addEventListener("click", () => { pplRows = pplRows.filter((q) => q !== r); pplRenderRows(); pplRefresh(); });
       line.append(x);
-      if (!r.me) attachNameList(name, (list) => line.append(list));
       box.append(line);
+      if (!r.me) attachNameList(name);
     });
     pplRefresh();
   };
@@ -2706,12 +2706,18 @@ window.startExpenseApp = async () => {
     const k = String(name).trim().toLowerCase();
     db.setSetting("peopleNames", { list: list.filter((l) => l.toLowerCase() !== k), hidden: [...hidden.filter((h) => h !== k), k] });
   };
-  // A tappable list of saved names under a name box. (Android's web view does not show the browser's own suggestions.)
-  const attachNameList = (input, place) => {
+  // A drop-down of saved names under a name box. (Android's web view does not show the browser's own suggestions.)
+  // It floats over the form, one name per line. Call after the input is in the page.
+  const attachNameList = (input) => {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:relative;min-width:0";
+    input.replaceWith(wrap);
+    input.style.width = "100%";
+    input.style.boxSizing = "border-box";
     const box = document.createElement("div");
-    box.className = "wide name-list";
-    box.hidden = true;
-    box.style.cssText = "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow-y:auto";
+    box.className = "name-list";
+    box.style.cssText = "position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:20;flex-direction:column;max-height:176px;overflow-y:auto;background:var(--card);border:1px solid var(--line);border-radius:12px;box-shadow:0 8px 20px rgba(0,0,0,.35)";
+    wrap.append(input, box);
     const show = () => {
       const typed = input.value.trim().toLowerCase();
       const all = knownNames();
@@ -2719,6 +2725,7 @@ window.startExpenseApp = async () => {
       box.textContent = "";
       names.forEach((n) => {
         const b = button(n, "ghost");
+        b.style.cssText = "flex:none;width:100%;text-align:left;border:0;border-radius:0;background:none";
         b.addEventListener("click", () => {
           input.value = n;
           input.dispatchEvent(new Event("input"));
@@ -2735,9 +2742,9 @@ window.startExpenseApp = async () => {
     input.addEventListener("focus", show);
     input.addEventListener("input", show);
     input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 200));
+    input.addEventListener("click", show); // opens it again after a pick, while the box still has focus
     input.setAttribute("autocomplete", "off");
     hide();
-    place(box);
   };
   const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   const canonicalName = (n) => knownNames().find((k) => sameName(k, n)) || String(n || "").trim();
@@ -2988,13 +2995,24 @@ window.startExpenseApp = async () => {
       list.append(li);
     });
   };
-  attachNameList($("owedAddName"), (list) => $("owedAddName").closest("label").after(list));
+  attachNameList($("owedAddName"));
   // Settings > People names: remove names you no longer want suggested. Amounts owed are not changed.
+  // Clear all needs a second tap, so one stray tap cannot empty the list.
+  let namesArmed = false;
+  const disarmClear = () => { namesArmed = false; $("peopleClear").textContent = "Clear all"; };
+  $("peopleClear").addEventListener("click", () => {
+    if (!namesArmed) { namesArmed = true; $("peopleClear").textContent = "Tap again to clear all"; return; }
+    const { hidden } = peopleSaved();
+    db.setSetting("peopleNames", { list: [], hidden: [...new Set([...hidden, ...knownNames().map((n) => n.toLowerCase())])] });
+    renderPeople();
+  });
   const renderPeople = () => {
     const list = $("peopleList");
     list.textContent = "";
     const names = knownNames();
     $("peopleEmpty").hidden = names.length > 0;
+    disarmClear();
+    $("peopleClear").hidden = !names.length;
     names.forEach((n) => {
       const li = document.createElement("li");
       li.className = "row compact";
