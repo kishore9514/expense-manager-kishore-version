@@ -13,10 +13,16 @@ export async function biometricAvailable() {
   }
 }
 
+// Face unlock can succeed almost at once, while the app window is still opening or coming back, which can
+// leave a black screen. A short pause before and after the prompt lets the page draw.
+const SETTLE_MS = 350;
+const settle = () => new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
+
 // Resolves true only when the user passes the biometric check.
 // Cancelling, lockout, no enrolment, or a sensor error all resolve false, and the PIN remains available.
 export async function biometricPrompt(reason) {
   try {
+    await settle();
     await BiometricAuth.authenticate({
       reason,
       androidTitle: 'Unlock Expenses',
@@ -25,6 +31,7 @@ export async function biometricPrompt(reason) {
       iosFallbackTitle: '',
       androidBiometryStrength: AndroidBiometryStrength.weak,
     });
+    await settle();
     return true;
   } catch (e) {
     return false;
