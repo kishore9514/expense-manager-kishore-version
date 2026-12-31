@@ -488,6 +488,7 @@
       <button type="button" class="set-row" data-go="gearCats"><span>Expense categories</span><span class="chev">›</span></button>
       <button type="button" class="set-row" data-go="gearCredCats"><span>Credit categories</span><span class="chev">›</span></button>
       <button type="button" class="set-row" data-go="gearEv"><span>Events</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" id="peopleOpen"><span>People names</span><span class="chev">›</span></button>
       <button type="button" class="set-row" data-go="gearReport"><span>Monthly report</span><span class="chev">›</span></button>
       <button type="button" class="set-row" data-go="gearExport"><span>Export and backup</span><span class="chev">›</span></button>
     </div>
@@ -575,6 +576,13 @@
     </div>
     <div class="rpt" id="reportBody"></div>
     <textarea id="reportText" rows="8" readonly hidden></textarea>
+  </section>
+
+  <section id="v-people" class="float" role="dialog" aria-label="People names" hidden>
+    <div class="float-head"><h2>People names</h2><button type="button" class="ghost" id="peopleClose">Close</button></div>
+    <p class="note">Names suggested when you lend money or split a bill. Removing a name does not change what anyone owes.</p>
+    <p class="empty" id="peopleEmpty" hidden>No names yet.</p>
+    <ul class="list" id="peopleList"></ul>
   </section>
 
   <section id="v-views" class="float" role="dialog" aria-label="Configure views" hidden>

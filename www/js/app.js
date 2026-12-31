@@ -1954,6 +1954,10 @@ window.startExpenseApp = async () => {
     });
   });
 
+  // People names opens from Settings and returns there.
+  $("peopleOpen").addEventListener("click", () => { closeSettings(); settingsParent = true; $("v-people").hidden = false; renderPeople(); });
+  $("peopleClose").addEventListener("click", () => { $("v-people").hidden = true; returnToSettings(); });
+
   // ---- About: version and developer details. Edit APP_INFO when you release a new version. ----
   const APP_INFO = {
     name: "Expense Tracker",
@@ -2150,6 +2154,7 @@ window.startExpenseApp = async () => {
       "v-events": closeEvents,
       "v-export": closeExport,
       "v-report": closeReport,
+      "v-people": () => { $("v-people").hidden = true; },
     };
     if (hooks[top.id]) hooks[top.id](); else top.hidden = true;
     // A screen opened from Settings goes back to Settings.
@@ -2618,10 +2623,6 @@ window.startExpenseApp = async () => {
   const pplRenderRows = () => {
     const box = $("pplRows");
     box.textContent = "";
-    let dl = document.getElementById("pplNameList");
-    if (!dl) { dl = document.createElement("datalist"); dl.id = "pplNameList"; document.body.append(dl); }
-    dl.textContent = "";
-    knownNames().forEach((n) => { const o = document.createElement("option"); o.value = n; dl.append(o); });
     const mode = pplMode();
     pplRows.forEach((r) => {
       const line = document.createElement("div");
@@ -2630,7 +2631,6 @@ window.startExpenseApp = async () => {
       name.type = "text"; name.maxLength = 60; name.autocomplete = "off";
       name.placeholder = r.me ? "You" : "Name"; name.value = r.name;
       name.setAttribute("aria-label", r.me ? "Your name" : "Name of the person");
-      name.setAttribute("list", "pplNameList");
       name.addEventListener("input", () => { r.name = name.value; pplRefresh(); });
       name.addEventListener("change", () => { const c = canonicalName(name.value); if (c !== name.value) { name.value = c; r.name = c; pplRefresh(); } });
       line.append(name);
@@ -2666,6 +2666,7 @@ window.startExpenseApp = async () => {
       x.innerHTML = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>';
       x.addEventListener("click", () => { pplRows = pplRows.filter((q) => q !== r); pplRenderRows(); pplRefresh(); });
       line.append(x);
+      if (!r.me) attachNameList(name, (list) => line.append(list));
       box.append(line);
     });
     pplRefresh();
@@ -2679,11 +2680,64 @@ window.startExpenseApp = async () => {
     pplRefresh();
     paintIcons();
   };
-  // Names already used for people in owed records, for suggestions. Matching ignores capitals and extra spaces.
+  // Names of people, for suggestions. A name stays listed after the balance is paid, until it is removed in Settings.
+  // Saved in the settings tab (peopleNames): "list" holds names added, "hidden" holds names removed.
+  const peopleSaved = () => { const s = db.setting("peopleNames") || {}; return { list: s.list || [], hidden: s.hidden || [] }; };
   const knownNames = () => {
+    const { list, hidden } = peopleSaved();
     const seen = new Map();
-    db.owed().forEach((d) => { const n = String(d.name || "").trim(); if (n && !seen.has(n.toLowerCase())) seen.set(n.toLowerCase(), n); });
+    [...list, ...db.owed().map((d) => d.name)].forEach((v) => {
+      const n = String(v || "").trim();
+      const k = n.toLowerCase();
+      if (n && !seen.has(k) && !hidden.includes(k)) seen.set(k, n);
+    });
     return [...seen.values()].sort((a, b) => a.localeCompare(b));
+  };
+  const rememberNames = (names) => {
+    const { list, hidden } = peopleSaved();
+    const added = names.map((n) => String(n || "").trim()).filter(Boolean);
+    const keys = added.map((n) => n.toLowerCase());
+    const fresh = added.filter((n, i) => keys.indexOf(n.toLowerCase()) === i && !list.some((l) => l.toLowerCase() === n.toLowerCase()));
+    if (!fresh.length && !hidden.some((h) => keys.includes(h))) return;
+    db.setSetting("peopleNames", { list: [...list, ...fresh], hidden: hidden.filter((h) => !keys.includes(h)) });
+  };
+  const forgetName = (name) => {
+    const { list, hidden } = peopleSaved();
+    const k = String(name).trim().toLowerCase();
+    db.setSetting("peopleNames", { list: list.filter((l) => l.toLowerCase() !== k), hidden: [...hidden.filter((h) => h !== k), k] });
+  };
+  // A tappable list of saved names under a name box. (Android's web view does not show the browser's own suggestions.)
+  const attachNameList = (input, place) => {
+    const box = document.createElement("div");
+    box.className = "wide name-list";
+    box.hidden = true;
+    box.style.cssText = "grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px;max-height:140px;overflow-y:auto";
+    const show = () => {
+      const typed = input.value.trim().toLowerCase();
+      const all = knownNames();
+      const names = all.some((n) => n.toLowerCase() === typed) ? all : all.filter((n) => n.toLowerCase().includes(typed));
+      box.textContent = "";
+      names.forEach((n) => {
+        const b = button(n, "ghost");
+        b.addEventListener("click", () => {
+          input.value = n;
+          input.dispatchEvent(new Event("input"));
+          box.hidden = true;
+          box.style.display = "none";
+        });
+        box.append(b);
+      });
+      box.hidden = !names.length;
+      box.style.display = names.length ? "flex" : "none";
+    };
+    const hide = () => { box.hidden = true; box.style.display = "none"; };
+    box.addEventListener("pointerdown", (e) => e.preventDefault()); // keeps the name box focused while picking
+    input.addEventListener("focus", show);
+    input.addEventListener("input", show);
+    input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 200));
+    input.setAttribute("autocomplete", "off");
+    hide();
+    place(box);
   };
   const sameName = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
   const canonicalName = (n) => knownNames().find((k) => sameName(k, n)) || String(n || "").trim();
@@ -2731,6 +2785,7 @@ window.startExpenseApp = async () => {
       const sh = { ...sharesOf(d) }; delete sh[entryId]; saveShares(d, sh);
     });
     // Someone in this split may still have separate records from before. Combine them into one (repayments move too).
+    rememberNames(want.map((o) => canonicalName(o.name)));
     combineOwed(want.map((o) => o.name));
   };
   const combineOwed = (people) => {
@@ -2933,6 +2988,25 @@ window.startExpenseApp = async () => {
       list.append(li);
     });
   };
+  attachNameList($("owedAddName"), (list) => $("owedAddName").closest("label").after(list));
+  // Settings > People names: remove names you no longer want suggested. Amounts owed are not changed.
+  const renderPeople = () => {
+    const list = $("peopleList");
+    list.textContent = "";
+    const names = knownNames();
+    $("peopleEmpty").hidden = names.length > 0;
+    names.forEach((n) => {
+      const li = document.createElement("li");
+      li.className = "row compact";
+      const main = document.createElement("div");
+      main.className = "main";
+      main.textContent = n;
+      const rm = button("Remove", "ghost");
+      rm.addEventListener("click", () => { forgetName(n); renderPeople(); });
+      li.append(main, rm);
+      list.append(li);
+    });
+  };
   // Friend loans (slice 7): a person and the amount lent. No schedule; repayments use Record repayment.
   $("owedAddBtn").addEventListener("click", () => {
     const name = $("owedAddName").value.trim();
@@ -2945,6 +3019,7 @@ window.startExpenseApp = async () => {
     const same = openOwed().find((d) => sameName(d.name, name));
     if (same) saveShares(same, { ...sharesOf(same), ["loan-" + id]: share });
     else db.setOwed(id, { name, shares: { ["loan-" + id]: share }, amount, bill: amount, date, sourceId: null, mode: "loan", value: null, removed: false });
+    rememberNames([canonicalName(name)]);
     combineOwed([name]);
     $("owedAddName").value = "";
     $("owedAddAmt").value = "";
