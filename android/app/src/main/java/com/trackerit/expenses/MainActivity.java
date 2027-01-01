@@ -11,8 +11,23 @@ public class MainActivity extends BridgeActivity {
         getBridge().getWebView().addJavascriptInterface(new WidgetQueue.Bridge(this), "WidgetQueue");
         getBridge().getWebView().addJavascriptInterface(new Reminders.Bridge(this), "Reminders");
         getBridge().getWebView().addJavascriptInterface(new Sms.Bridge(this), "SmsReader");
+        getBridge().getWebView().addJavascriptInterface(new PhoneInfo(), "PhoneInfo");
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 11);
+        }
+    }
+
+    // The phone's name and model number, for the "by" tag. The web view's user agent no longer gives the model.
+    public class PhoneInfo {
+        @android.webkit.JavascriptInterface
+        public String model() {
+            String name = null;
+            if (Build.VERSION.SDK_INT >= 25) {
+                name = android.provider.Settings.Global.getString(getContentResolver(), "device_name");
+            }
+            String id = Build.MODEL;
+            if (name == null || name.trim().isEmpty() || name.equals(id)) return id;
+            return name.trim() + " (" + id + ")";
         }
     }
 

@@ -12,6 +12,8 @@ window.expenseSetApiKey = (k) => { API_KEY = k; };
 const WHO_KEY = "expenses.who.v1";
 window.readWho = () => { try { return JSON.parse(localStorage.getItem(WHO_KEY) || "null"); } catch (e) { return null; } };
 window.phoneModel = () => {
+  // The Android app asks the system. The user agent is only a fallback for a plain browser.
+  try { if (window.PhoneInfo) return window.PhoneInfo.model(); } catch (e) { /* use the fallback */ }
   const m = /Android [\d.]+; ([^;)]+?)(?: Build|\))/.exec(navigator.userAgent || "");
   return m ? m[1].trim() : "Phone";
 };
@@ -22,7 +24,8 @@ window.saveWho = (name) => {
 };
 window.myTag = () => {
   const w = window.readWho();
-  return w && w.name ? `${w.name} · ${w.model}` : "";
+  // The model is read fresh, so a name saved by an older version does not keep showing "Phone".
+  return w && w.name ? `${w.name} · ${window.phoneModel()}` : "";
 };
 function loadConnectionConfig() {
   if (isAppsScriptHost()) return true;
