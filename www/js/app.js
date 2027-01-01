@@ -4667,7 +4667,7 @@ $("expDelete").hidden = false;
     });
   });
   $("ruleTemplate").addEventListener("input", ruleCheck);
-  // Bank or card name: suggestions from your accounts and the banks already in rules. A name that is not an account is only noted; saving still works.
+  // Bank or card name: choices from your accounts, the banks already in rules and common banks.
   const BANK_DEFAULTS = ["HDFC Bank", "SBI Card", "ICICI Bank", "Axis Bank", "Kotak Mahindra Bank"];
   const fillBankList = () => {
     const select = $("ruleBank");
@@ -4697,7 +4697,6 @@ $("expDelete").hidden = false;
     $("ruleKind").value = "debit";
     $("ruleBank").value = "";
     fillBankList();
-    checkBankName();
     $("ruleAccount").value = "bank";
     setRuleStatus("");
     $("v-rule").hidden = false;
