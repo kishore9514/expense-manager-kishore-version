@@ -5951,6 +5951,43 @@ $("expDelete").hidden = false;
         detail.append(loanLine);
       }
       if (r.loan && rateOpenId === r.id) detail.append(txForm(r));
+
+      // Skipped monthly occurrences remain in the expense history. Let the user restore
+      // a specific month from the recurring tab without creating a duplicate occurrence.
+      const skipped = state.expenses
+        .filter((x) => x.recurringId === r.id && x.status === "skipped")
+        .sort((a, b) => (b.month || "").localeCompare(a.month || ""));
+      if (skipped.length) {
+        const skippedBox = document.createElement("div");
+        skippedBox.className = "meta";
+        const skippedTitle = document.createElement("strong");
+        skippedTitle.textContent = "Skipped months";
+        skippedBox.append(skippedTitle);
+        skipped.forEach((x) => {
+          const line = document.createElement("div");
+          line.className = "actions";
+          const label = document.createElement("span");
+          label.textContent = monthLabel(x.month);
+          const restore = button("Make available", "ghost");
+          restore.addEventListener("click", async () => {
+            restore.disabled = true;
+            const ok = await write(
+              () => expCol.doc(x.id).update({ status: "due" }),
+              "Could not make that recurring expense available."
+            );
+            if (ok !== null) {
+              Object.assign(x, { status: "due" });
+              renderAll();
+            } else {
+              restore.disabled = false;
+            }
+          });
+          line.append(label, restore);
+          skippedBox.append(line);
+        });
+        detail.append(skippedBox);
+      }
+
       const actions = document.createElement("div");
       actions.className = "actions";
       if (r.loan) {
