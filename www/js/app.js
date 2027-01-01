@@ -2710,6 +2710,56 @@ window.startExpenseApp = async () => {
     const k = String(name).trim().toLowerCase();
     db.setSetting("peopleNames", { list: list.filter((l) => l.toLowerCase() !== k), hidden: [...hidden.filter((h) => h !== k), k] });
   };
+  // Rounded drop-down of saved merchants (replaces Android WebView's native <datalist> popup).
+  const knownMerchants = () => {
+    const names = new Set();
+    [...state.expenses, ...state.recurring].forEach((x) => {
+      const m = (x.merchant || "").trim();
+      if (m) names.add(m);
+    });
+    return [...names].sort((a, b) => a.localeCompare(b));
+  };
+  const attachMerchantList = (input) => {
+    if (!input || input.dataset.merchantDrop === "1") return;
+    input.dataset.merchantDrop = "1";
+    input.removeAttribute("list");
+    input.setAttribute("autocomplete", "off");
+    const wrap = document.createElement("div");
+    wrap.className = "suggest-wrap";
+    input.replaceWith(wrap);
+    const box = document.createElement("div");
+    box.className = "suggest-list";
+    box.hidden = true;
+    wrap.append(input, box);
+    const hide = () => { box.hidden = true; };
+    const show = () => {
+      const typed = input.value.trim().toLowerCase();
+      const all = knownMerchants();
+      const list = typed ? all.filter((m) => m.toLowerCase().includes(typed) && m.toLowerCase() !== typed) : all;
+      box.textContent = "";
+      if (!list.length) { hide(); return; }
+      list.slice(0, 30).forEach((m) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "suggest-opt";
+        b.textContent = m;
+        b.addEventListener("pointerdown", (e) => { e.preventDefault(); });
+        b.addEventListener("click", () => {
+          input.value = m;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+          hide();
+        });
+        box.append(b);
+      });
+      box.hidden = false;
+    };
+    input.addEventListener("focus", show);
+    input.addEventListener("input", show);
+    input.addEventListener("click", show);
+    input.addEventListener("keydown", (e) => { if (e.key === "Escape") hide(); });
+    input.addEventListener("blur", () => setTimeout(() => { if (document.activeElement !== input) hide(); }, 160));
+  };
+
   // A drop-down of saved names under a name box. (Android's web view does not show the browser's own suggestions.)
   // It floats over the form, one name per line. Call after the input is in the page.
   const attachNameList = (input) => {
@@ -3541,6 +3591,7 @@ $("expDelete").hidden = false;
       Object.assign(labelled("Note (optional)", note), { className: "wide" }),
       acts
     );
+    attachMerchantList(merchant);
     f.addEventListener("submit", (ev) => { ev.preventDefault(); markPaid(x, f); });
     return f;
   };
@@ -3582,7 +3633,7 @@ $("expDelete").hidden = false;
     const note = document.createElement("textarea");
     note.name = "note"; note.maxLength = 300; note.rows = 2;
     const merchant = document.createElement("input");
-    merchant.type = "text"; merchant.name = "merchant"; merchant.maxLength = 120; merchant.setAttribute("list", "merchants");
+    merchant.type = "text"; merchant.name = "merchant"; merchant.maxLength = 120; merchant.autocomplete = "off";
     merchant.value = x.merchant || "";
     note.value = x.note || "";
 
@@ -3688,12 +3739,28 @@ $("expDelete").hidden = false;
       s.append(p);
       return s;
     };
+    const dot = document.createElement("span");
+    dot.className = "tx-dot";
+    dot.setAttribute("aria-hidden", "true");
     amt.replaceChildren();
-    if (isCredit(x) || isSettle(x)) amt.append(callArrow("M16 4 L4 16 M4 9 V16 H11"));
-    else if (isMove(x)) amt.append("⇄ ");
-    else amt.append(callArrow("M4 16 L16 4 M9 4 H16 V11"));
+    if (isCredit(x) || isSettle(x)) {
+      dot.style.background = "var(--in)";
+      amt.classList.add("in");
+      amt.append(callArrow("M16 4 L4 16 M4 9 V16 H11"));
+    } else if (isMove(x)) {
+      dot.style.background = "var(--muted)";
+      amt.classList.add("move");
+      amt.append("⇄ ");
+    } else {
+      const cid = x.catId || (Array.isArray(x.splits) && x.splits[0] ? x.splits[0].catId : "");
+      const tc = topOf(cid);
+      const cIdx = tc ? tops().findIndex((t) => t.id === tc.id) : -1;
+      dot.style.background = colorFor(cIdx);
+      amt.classList.add("out");
+      amt.append(callArrow("M4 16 L16 4 M9 4 H16 V11"));
+    }
     amt.append(money(x.amount));
-    head.append(nm, amt);
+    head.append(dot, nm, amt);
     head.addEventListener("click", () => {
       if (isOpen) expanded.delete(x.id); else expanded.add(x.id);
       renderAll();
@@ -4089,7 +4156,7 @@ $("expDelete").hidden = false;
     svg.setAttribute("width", "12");
     svg.setAttribute("height", "12");
     svg.setAttribute("aria-hidden", "true");
-    svg.style.cssText = "margin-right:4px;vertical-align:-1px;flex:none";
+    svg.style.cssText = "margin-right:4px;vertical-align:-1px;flex:none;color:" + (isIn ? "var(--in)" : "var(--out)");
     const path = document.createElementNS(NS, "path");
     path.setAttribute("d", isIn ? "M16 4 L4 16 M4 9 V16 H11" : "M4 16 L16 4 M9 4 H16 V11");
     path.setAttribute("fill", "none");
@@ -7547,7 +7614,7 @@ $("expDelete").hidden = false;
   const addOnCard = (a, last4) => {
     const key = `${a.id}:${last4}`;
     const card = document.createElement("div");
-    card.className = "acc";
+    card.className = "acc acc-addon";
     const head = document.createElement("button");
     head.type = "button";
     head.className = "acc-head";
@@ -7561,7 +7628,7 @@ $("expDelete").hidden = false;
     faded.textContent = `••${last4} · add-on of ${a.name}`;
     left.append(nm, faded);
     const kind = document.createElement("span");
-    kind.className = "tag";
+    kind.className = "tag tag-addon";
     kind.textContent = "Add-on card";
     head.append(left, kind);
     head.addEventListener("click", () => {
@@ -8819,14 +8886,10 @@ $("expDelete").hidden = false;
   // Suggestions for the merchant field: every merchant used so far.
   const fillMerchants = () => {
     const dl = $("merchants");
-    const names = new Set();
-    [...state.expenses, ...state.recurring].forEach((x) => {
-      const m = (x.merchant || "").trim();
-      if (m) names.add(m);
-    });
-    dl.textContent = "";
-    [...names].sort((a, b) => a.localeCompare(b)).forEach((m) => dl.append(new Option(m, m)));
+    if (dl) dl.textContent = "";
   };
+  attachMerchantList($("addForm")?.elements?.merchant);
+  attachMerchantList($("recForm")?.elements?.merchant);
 
   // ---- Balances: what each bank, cash pot and card holds now. Debit card spending comes out of its linked bank. ----
   const BAL_VIEW_KEY = "expenses.balances.view.v1";
