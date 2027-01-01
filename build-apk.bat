@@ -71,7 +71,6 @@ echo BUILD SUCCESSFUL
 echo ==========================================
 if exist "%APK%" (
     echo APK: "%APK%"
-    explorer.exe /select,"%APK%"
     exit /b 0
 )
 
