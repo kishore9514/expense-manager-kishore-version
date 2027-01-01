@@ -4670,19 +4670,14 @@ $("expDelete").hidden = false;
   // Bank or card name: suggestions from your accounts and the banks already in rules. A name that is not an account is only noted; saving still works.
   const BANK_DEFAULTS = ["HDFC Bank", "SBI Card", "ICICI Bank", "Axis Bank", "Kotak Mahindra Bank"];
   const fillBankList = () => {
-    const names = new Set([...accountsOf().map((a) => a.name), ...db.parserRules().map((r) => r.bank), ...BANK_DEFAULTS].map((n) => String(n || "").trim()).filter(Boolean));
-    const dl = $("ruleBankList");
-    dl.textContent = "";
-    names.forEach((n) => { const o = document.createElement("option"); o.value = n; dl.append(o); });
+    const select = $("ruleBank");
+    const current = select.value;
+    const names = [...new Set([...accountsOf().map((a) => a.name), ...db.parserRules().map((r) => r.bank), ...BANK_DEFAULTS].map((n) => String(n || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    select.textContent = "";
+    select.append(new Option("Select bank or card", ""));
+    names.forEach((name) => select.append(new Option(name, name)));
+    if (names.includes(current)) select.value = current;
   };
-  const checkBankName = () => {
-    const v = $("ruleBank").value.trim().toLowerCase();
-    const note = $("ruleBankNote");
-    if (!v) { note.textContent = ""; return; }
-    const known = accountsOf().some((a) => String(a.name || "").toLowerCase().includes(v));
-    note.textContent = known ? "" : "Not in your accounts yet. Add it under Accounts to link the card, or save as typed.";
-  };
-  $("ruleBank").addEventListener("input", checkBankName);
   const senderOf = (from) => ((String(from || "").match(/<([^>]+)>/) || [])[1] || String(from || "")).trim();
   // Keeps the words of a mail: image labels and links are dropped.
   const cleanMailText = (text) => String(text || "")
