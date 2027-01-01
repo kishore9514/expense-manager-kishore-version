@@ -2216,6 +2216,19 @@ input[type="date"], input[type="month"], input[type="time"] { width: auto; max-w
   max-width: 62%;
 }
 
+/* The main month picker needs enough room for the complete month label.
+   Keep the popup aligned to this control instead of allowing a narrow,
+   ellipsized selector to anchor an oversized picker. */
+#v-month .monthbar > label:has(#mSel) {
+  max-width: 100%;
+}
+#v-month #mSel {
+  width: min(270px, calc(100vw - 105px));
+  max-width: none;
+  flex: 0 1 270px;
+  text-overflow: clip;
+}
+
 /* Custom rounded autocomplete dropdown (Merchant suggestions, matching base-select style) */
 .suggest-wrap {
   position: relative;
