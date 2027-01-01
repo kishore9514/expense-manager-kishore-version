@@ -3401,15 +3401,46 @@ $("expDelete").hidden = false;
   const removeExpense = async (x) => {
     if (openId === x.id) openId = null;
     if (x.recurringId) {
-      // Recurring payments are hidden, not deleted, so the month is not recreated as due on reload.
-      state.expenses = state.expenses.map((y) => (y.id === x.id ? { ...y, status: "skipped" } : y));
-      renderAll();
-      await write(() => expCol.doc(x.id).update({ status: "skipped" }), "Could not remove that payment.");
+      if (x.status === "paid") {
+        // Deleting a paid recurring occurrence means undoing the payment, not skipping the month.
+        // Rebuild its due fields from the recurring definition and clear payment-only metadata.
+        const recurring = state.recurring.find((r) => r.id === x.recurringId);
+        if (!recurring) return setStatus("Could not restore this payment: recurring item not found.", true);
+        const due = occurrenceData(recurring, x.month);
+        const patch = {
+          ...due,
+          date: null,
+          time: null,
+          splits: null,
+          eventId: null,
+          by: null,
+          loanId: null,
+          loanNo: null,
+          loanInterest: null,
+          loanPrincipal: null,
+          fromId: null,
+          toId: null,
+        };
+        const ok = await write(() => expCol.doc(x.id).update(patch), "Could not restore that payment.");
+        if (ok !== null) {
+          Object.assign(x, patch);
+          renderAll();
+        }
+      } else {
+        // Removing an unpaid recurring occurrence skips this month without deleting its audit record.
+        const ok = await write(() => expCol.doc(x.id).update({ status: "skipped" }), "Could not remove that payment.");
+        if (ok !== null) {
+          Object.assign(x, { status: "skipped" });
+          renderAll();
+        }
+      }
     } else {
-      state.expenses = state.expenses.filter((y) => y.id !== x.id);
-      makeOwedFromForm(x.id, null, x.date);
-      renderAll();
-      await write(() => expCol.doc(x.id).delete(), "Could not delete that expense.");
+      const ok = await write(() => expCol.doc(x.id).delete(), "Could not delete that expense.");
+      if (ok !== null) {
+        state.expenses = state.expenses.filter((y) => y.id !== x.id);
+        makeOwedFromForm(x.id, null, x.date);
+        renderAll();
+      }
     }
   };
 
