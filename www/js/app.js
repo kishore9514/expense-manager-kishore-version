@@ -4495,7 +4495,13 @@ $("expDelete").hidden = false;
     fillFromMerchant({ keepAcc: true });
     // The way (UPI, Netbanking, Swipe, Cash) and the card or account come from the alert itself.
     const wayName = smsWayOf(item);
-    const way = wayName ? waysList().find((w) => String(w.name).toLowerCase() === wayName.toLowerCase()) : null;
+    let way = wayName ? waysList().find((w) => String(w.name).toLowerCase() === wayName.toLowerCase()) : null;
+    // Paid from only fills under a way the account has, so a known card or account picks one of its own ways.
+    if (acc && !(way && (acc.ways || []).includes(way.id))) {
+      const own = waysList().filter((w) => (acc.ways || []).includes(w.id));
+      const prefer = acc.type === "credit" || acc.type === "debit" ? ["swipe", "online"] : ["upi", "online"];
+      way = prefer.map((n) => own.find((w) => String(w.name).toLowerCase() === n)).find(Boolean) || own[0] || way;
+    }
     addPay.set({ payId: way ? way.id : null, accId: acc ? acc.id : null, verId: null });
     smsMarkMerchant = item.merchant || item.payee || "";
     fillSmsDue(item);
@@ -4593,7 +4599,11 @@ $("expDelete").hidden = false;
     if (!same.length) return null;
     const words = String(bank || "").toLowerCase().split(/\s+/).filter((w) => w.length > 1 && !["card", "bank", "the"].includes(w));
     if (!words.length) return same.length === 1 ? same[0] : null;
-    return same.find((a) => words.some((w) => String(a.name || "").toLowerCase().includes(w))) || null;
+    const named = same.find((a) => words.some((w) => String(a.name || "").toLowerCase().includes(w)));
+    if (named) return named;
+    // A card named after its product (such as "Amazon Pay card") still matches, unless its name says another bank.
+    const otherBank = /\b(hdfc|sbi|icici|axis|kotak|federal|idfc|yes bank|indusind|canara|pnb|baroda)\b/i;
+    return same.length === 1 && !otherBank.test(String(same[0].name || "")) ? same[0] : null;
   };
   const smsDone = (key) => {
     if (key.startsWith("g:")) { gmailSetStatus(key.slice(2), "saved"); return; }
