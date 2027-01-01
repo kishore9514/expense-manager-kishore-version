@@ -539,9 +539,12 @@ window.startExpenseApp = async () => {
       });
       none.hidden = ways.length > 0;
       none.textContent = "No way has an account yet. Link one in Accounts.";
+      // A data refresh redraws this list, so the account already chosen is kept.
+      const chosen = sel.value;
       sel.textContent = "";
       const accs = how ? accountsWithWay(wayById(how)) : [];
       accs.forEach((a) => sel.append(new Option(a.name, a.id)));
+      if (accs.some((a) => a.id === chosen)) sel.value = chosen;
       sel.disabled = accs.length === 0;
       const vers = how ? verifyAppsFor(how) : [];
       label3.hidden = vers.length === 0;
@@ -561,6 +564,7 @@ window.startExpenseApp = async () => {
         const wid = pid && wayById(pid) ? pid : legacy ? ((waysList().find((w) => w.name === legacy.name) || {}).id || null) : null;
         how = wid && usableWays().some((w) => w.id === wid) ? wid : null;
         verId = how && v && v.verId ? v.verId : null;
+        sel.textContent = ""; // nothing carries over from the last form
         render();
         if (v && v.accId) sel.value = v.accId;
         ver.value = verId || "";
@@ -571,7 +575,7 @@ window.startExpenseApp = async () => {
         accId: sel.disabled || !sel.value ? null : sel.value,
         verId: label3.hidden || !ver.value ? null : ver.value,
       }),
-      reset: () => { how = null; verId = null; render(); },
+      reset: () => { how = null; verId = null; sel.textContent = ""; render(); },
     };
     howPickers.push(picker);
     return picker;
