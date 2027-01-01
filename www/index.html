@@ -1,0 +1,1162 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#f3f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0b0f14" media="(prefers-color-scheme: dark)">
+<title>Monthly Expenses</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Figtree:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="css/app.css">
+<script src="js/unlock.js"></script>
+</head>
+<body>
+<div id="authLock" role="dialog" aria-modal="true" aria-labelledby="lockTitle" aria-describedby="lockMessage">
+  <div class="lock-card">
+    <h1 id="lockTitle">Expenses is locked</h1>
+    <p id="lockMessage" class="lock-message">Enter your PIN to continue.</p>
+    <div id="lockPinRow">
+      <input id="lockPin" type="password" inputmode="numeric" autocomplete="off" aria-label="PIN">
+    </div>
+    <p id="lockError" class="lock-error" role="alert"></p>
+    <div class="lock-actions">
+      <button type="button" class="primary" id="lockBioBtn" hidden>Use fingerprint or face</button>
+      <button type="button" class="ghost" id="lockCancelBtn" hidden>Cancel</button>
+    </div>
+    <button type="button" class="link-btn" id="lockForgotBtn" hidden>Forgot your PIN?</button>
+    <div id="lockEraseBox" hidden>
+      <p class="lock-message">Erasing removes this app's saved connection, its saved copy of your data, and any changes not yet sent to your sheet. Your Google Sheet and Drive are not changed. You will need to enter your Apps Script URL and API key again.</p>
+      <button type="button" class="danger" id="lockEraseBtn">Erase this device's app data</button>
+    </div>
+  </div>
+</div>
+<section id="connectionSetup" aria-labelledby="setupTitle" hidden>
+  <h1 id="setupTitle">Connect your expenses</h1>
+  <p class="setup-intro">Connect this installation to your own Google Sheet and Drive. Your connection details are stored on this device.</p>
+  <div class="setup-field">
+    <label for="apiUrlInput">Google Apps Script Web App URL</label>
+    <input id="apiUrlInput" type="url" inputmode="url" autocomplete="url" placeholder="https://script.google.com/macros/s/.../exec">
+  </div>
+  <div class="setup-field">
+    <label for="apiKeyInput">API authentication key</label>
+    <input id="apiKeyInput" type="password" autocomplete="off" placeholder="Paste your personal API key">
+  </div>
+  <div class="setup-actions">
+    <button type="button" class="ghost" id="testConnectionBtn">Test connection</button>
+    <button type="button" class="primary" id="saveConnectionBtn" disabled>Save and connect</button>
+    <button type="button" class="ghost" id="cancelConnectionBtn" hidden>Cancel</button>
+  </div>
+  <p id="connectionStatus" role="status" aria-live="polite"></p>
+  <p class="setup-foot">Use the deployment URL ending in <strong>/exec</strong>. Each person should enter the URL and key from their own Apps Script deployment.</p>
+</section>
+<section id="securitySheet" class="setup-sheet" aria-labelledby="secTitle" hidden>
+  <h1 id="secTitle">Security and privacy</h1>
+  <p class="setup-intro" id="secIntro"></p>
+  <div class="setup-field">
+    <label class="sec-check"><input type="checkbox" id="secEnable"> Lock Expenses with a PIN</label>
+  </div>
+  <div class="setup-field">
+    <label class="sec-check"><input type="checkbox" id="secBio" disabled> Also unlock with fingerprint or face</label>
+  </div>
+  <div class="setup-field">
+    <label for="secTimeout">Lock when the app has been in the background</label>
+    <select id="secTimeout"></select>
+  </div>
+  <div class="setup-field">
+    <p class="note" id="secPinInfo"></p>
+    <button type="button" class="ghost" id="secChangePin" hidden>Change PIN</button>
+  </div>
+  <p id="secStatus" role="status" aria-live="polite"></p>
+  <div class="setup-actions">
+    <button type="button" class="ghost" id="secClose">Done</button>
+  </div>
+  <p class="setup-foot">If you forget your PIN and fingerprint or face unlock cannot open the app, nothing on the server can reset it. The only way back in is to erase this device's app data, which also removes the saved connection and changes not yet sent. Your Google Sheet is not changed.</p>
+</section>
+<section id="pinSheet" class="setup-sheet" aria-labelledby="pinTitle" hidden>
+  <h1 id="pinTitle">Set a PIN</h1>
+  <p class="setup-intro" id="pinIntro"></p>
+  <div class="setup-field">
+    <span class="sec-label">PIN length</span>
+    <div class="sec-radios">
+      <label><input type="radio" name="pinLen" value="4" checked> 4 digits</label>
+      <label><input type="radio" name="pinLen" value="6"> 6 digits</label>
+    </div>
+  </div>
+  <div class="setup-field">
+    <label for="pinNew">New PIN</label>
+    <input id="pinNew" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6">
+  </div>
+  <div class="setup-field">
+    <label for="pinConfirm">Type the PIN again</label>
+    <input id="pinConfirm" type="password" inputmode="numeric" autocomplete="new-password" maxlength="6">
+  </div>
+  <p id="pinStatus" role="status" aria-live="polite"></p>
+  <div class="setup-actions">
+    <button type="button" class="ghost" id="pinCancel">Cancel</button>
+    <button type="button" class="primary" id="pinSave">Save PIN</button>
+  </div>
+</section>
+<main id="expenseApp" hidden>
+  <header>
+    <h1>Expenses</h1>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button type="button" role="tab" id="t-month" aria-controls="v-month" aria-label="This month" aria-selected="true"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg><span class="tab-txt">This month</span></button>
+      <button type="button" role="tab" id="t-recurring" aria-controls="v-recurring" aria-label="Recurring" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 2l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M7 22l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/></svg><span class="tab-txt">Recurring</span></button>
+      <button type="button" role="tab" id="t-history" aria-controls="v-history" aria-label="History" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="tab-txt">History</span></button>
+      <button type="button" role="tab" id="t-balances" aria-controls="v-balances" aria-label="Balances" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="14" rx="2"/><path d="M3 10h18M16 15h2"/><path d="M6 6l9-3v3"/></svg><span class="tab-txt">Balances</span></button>
+      <button type="button" role="tab" id="t-owed" aria-controls="v-owed" aria-label="Owed to me" aria-selected="false"><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M17 9h5M19.5 6.5v5"/></svg><span class="tab-txt">Owed</span></button>
+      <button type="button" role="tab" id="t-pivot" aria-controls="v-pivot" aria-label="Pivot" aria-selected="false" hidden><svg class="tab-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16"/><path d="M7 16v-5M12 16V7M17 16v-9"/></svg><span class="tab-txt">Pivot</span></button>
+    </nav>
+    <p class="sub" id="status" role="status" aria-live="polite">Loading…</p>
+    <div class="gearbar">
+      <button type="button" class="icon" id="refreshBtn" aria-label="Refresh" title="Refresh from the sheet"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.6 4.5L20 16"/><path d="M20 20v-4h-4"/></svg></button>
+      <button type="button" class="mode-btn" id="modeBtn" aria-pressed="false" title="Home mode. Tap for store mode" aria-label="Home mode. Tap for store mode"><svg id="modeIcon" viewBox="0 0 24 24" aria-hidden="true"></svg></button>
+      <button type="button" class="icon gear" id="gearBtn" aria-label="Settings" aria-expanded="false" aria-controls="gearMenu" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+      </button>
+      <div id="gearMenu" class="menu" hidden>
+        <button type="button" id="gearCats">Expense categories</button>
+        <button type="button" id="gearCredCats">Credit categories</button>
+        <button type="button" id="gearAcc">Accounts</button>
+        <button type="button" id="gearPay">Payment categories</button>
+        <button type="button" id="gearWays">Ways to pay</button>
+        <button type="button" id="gearEv">Events</button>
+        <button type="button" id="gearRem">Reminders</button>
+        <button type="button" id="gearExport">Export and backup</button>
+        <button type="button" id="gearReport">Monthly report</button>
+        <button type="button" id="gearViews">Configure views</button>
+        <button type="button" id="gearSecurity">Security and privacy</button>
+        <button type="button" id="gearConnection">Connection settings</button>
+        <button type="button" id="gearAbout">About</button>
+        <button type="button" id="gearSms" data-sms>Bank SMS</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- THIS MONTH -->
+  <section id="v-month" role="tabpanel" aria-labelledby="t-month">
+    <div class="monthbar">
+      <label>Month <select id="mSel"></select></label>
+    </div>
+
+    <div class="store" id="storePanel" hidden>
+      <h2>Store visit</h2>
+      <div class="tray" id="capTray" hidden>
+        <img class="cap-thumb" id="trayThumb" alt="Picture to save with this visit">
+        <span class="note">Picture ready</span>
+        <button type="button" class="ghost" id="trayRemove">Remove</button>
+      </div>
+      <div class="composer-row">
+        <div class="composer">
+          <input type="text" id="capNote" maxlength="120" placeholder="Message: shop or what it was for" aria-label="Note for this store visit" autocomplete="off">
+          <label class="ci" title="Attach a picture" aria-label="Attach a picture">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7-7L14 4.5a3.5 3.5 0 0 1 5 5L10.5 18a2 2 0 0 1-3-3L16 6.5"/></svg>
+            <input type="file" accept="image/*" id="capPick" class="sr-only" multiple>
+          </label>
+          <label class="ci" title="Take a photo of the bill" aria-label="Take a photo of the bill">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+            <input type="file" accept="image/*" capture="environment" id="capPhoto" class="sr-only">
+          </label>
+          <button type="button" class="ci" id="capLoc" aria-pressed="false" title="Location off" aria-label="Location off">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-7-6.2-7-11.5a7 7 0 0 1 14 0C19 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg>
+          </button>
+        </div>
+        <button type="button" class="send" id="capSend" aria-label="Mark entry" title="Mark entry">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4z"/></svg>
+        </button>
+      </div>
+      <p class="note" id="capMsg" role="status"></p>
+    </div>
+
+    <div class="pending" id="pendingBox" hidden>
+      <h2>From store visits <span class="count" id="pendCount"></span></h2>
+      <ul class="list" id="pendList"></ul>
+      <div class="acts"><button type="button" class="ghost" id="pendClear">Clear all</button></div>
+    </div>
+
+    <div class="pending" id="cardFoundBox" hidden>
+      <h2>New account or card found</h2>
+      <p class="note">Found in bank SMS. Nothing is added until you tap Add.</p>
+      <ul class="list" id="cardFoundList"></ul>
+    </div>
+    <div class="pending" id="smsMonthBox" hidden>
+      <h2>Bank Alerts <span class="count" id="smsMonthCount"></span></h2>
+      <div id="smsMonthList"></div>
+    </div>
+
+    <div class="entry-btns">
+      <button type="button" class="primary add-toggle" id="addToggle" aria-expanded="false" aria-controls="addPanel">+ Add entry</button>
+    </div>
+    <div class="cap-ref" id="addRef" hidden></div>
+    <div id="addPanel" hidden>
+      <form class="form" id="addForm" autocomplete="off">
+        <div class="wide topbar-row">
+          <span class="ttl"><span id="formTitle">New expense</span></span>
+          <button type="button" id="dirBtn" class="sw" aria-label="Expense: tap for credit"><span class="sym">−</span><span class="knob"></span></button>
+          <button type="button" class="info-btn" id="moveInfo" data-info="moveHelp" aria-expanded="false" aria-label="About moving money" hidden>i</button>
+        </div>
+        <div class="cat-help wide" id="moveHelp" hidden><p>Use this for a card bill payment, a cash withdrawal, or a move between banks. It changes balances only and is never counted as spending.</p></div>
+        <label class="wide" id="nameLabel">For
+          <input type="text" name="name" maxlength="120" required placeholder="e.g. Petrol">
+        </label>
+        <label>Amount (₹)
+          <input type="number" name="amount" min="0" step="0.01" inputmode="decimal" required>
+        </label>
+        <label>Date and time
+          <input type="datetime-local" name="when" required>
+        </label>
+        <input type="hidden" name="date">
+        <input type="hidden" name="time">
+        <div id="credOnly" style="display:contents" hidden>
+          <label class="wide">Kind
+            <select id="creditKind"></select>
+          </label>
+          <div class="wide" id="creditSplit" hidden></div>
+          <label class="wide">Received in
+            <select id="receivedIn"></select>
+          </label>
+          <div class="wide" id="credPayBox">
+            <p class="note">Repaid by (optional). Add each person who paid back in this credit.</p>
+            <div id="credPayRows" style="display:grid;gap:8px"></div>
+            <button type="button" class="ghost" id="credPayAdd" aria-label="Add a person who paid back"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M19 8v6M16 11h6"/></svg> Add person</button>
+            <p class="note" id="credPayMsg"></p>
+          </div>
+        </div>
+        <div id="smsDueBox" class="wide" hidden>
+          <label>Recurring bill (from bank SMS)
+            <select id="smsDueSel"></select>
+          </label>
+          <label id="smsRememberBox" class="wide" hidden><input type="checkbox" id="smsRemember" checked> Remember this merchant for <span id="smsRememberName"></span></label>
+        </div>
+        <div id="expOnly" style="display:contents">
+        <div class="pay wide" id="addCat"></div>
+        <div class="pay wide" id="addPay"></div>
+        <div class="wide" id="addEv"></div>
+        <label class="wide">Merchant (optional)
+          <input type="text" name="merchant" maxlength="120" list="merchants" placeholder="e.g. Big Bazaar">
+        </label>
+        <datalist id="merchants"></datalist>
+        </div>
+        <div id="moveOnly" style="display:contents" hidden>
+          <label class="wide">Money leaves from (bank or cash)
+            <select id="moveFrom"></select>
+          </label>
+          <label class="wide">Money goes to (bank, cash or card)
+            <select id="moveTo"></select>
+          </label>
+        </div>
+        <label class="wide" id="noteBox" hidden>Note (optional)
+          <textarea name="note" maxlength="300" rows="2" placeholder="e.g. Shared with family"></textarea>
+        </label>
+        <div class="wide" id="addSplit"></div>
+        <div class="wide" id="fuelBox" hidden>
+          <label>Vehicle <select id="fuelVeh"></select></label>
+          <label>Odometer (km) <input id="fuelOdo" type="number" inputmode="numeric" min="0" step="1"></label>
+          <label id="fuelLitresWrap">Litres (optional) <input id="fuelLitres" type="number" inputmode="decimal" min="0" step="0.01"></label>
+        </div>
+        <div class="wide" id="loanPartBox" hidden>
+          <label>Loan this part payment reduces
+            <select id="loanPartSel"></select>
+          </label>
+          <label>Principal reduced (₹)
+            <input type="number" id="loanPartPrin" min="0" step="0.01" inputmode="decimal">
+          </label>
+          <label>After this payment
+            <select id="loanPartMode">
+              <option value="">Pick one</option>
+              <option value="emi">Reduce the EMI, keep the end date</option>
+              <option value="tenure">Keep the EMI, reduce the tenure</option>
+            </select>
+          </label>
+          <p class="note">Only the principal reduces the loan. Any charges or interest in this payment stay as the expense amount, under the category you pick.</p>
+        </div>
+        <div class="wide" id="owedBox" hidden>
+          <div style="display:grid;gap:8px">
+            <label>Split by
+              <select id="pplMode">
+                <option value="amount">Amount</option>
+                <option value="percent">Percentage</option>
+                <option value="shares">Shares</option>
+              </select>
+            </label>
+            <div id="pplRows" style="display:grid;gap:8px"></div>
+            <button type="button" class="ghost" id="pplAdd" aria-label="Add person" title="Add person"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><path d="M19 8v6M16 11h6"/></svg> Add person</button>
+            <p class="note" id="owedMsg"></p>
+          </div>
+        </div>
+        <div class="wide" id="txnBox" hidden>
+          <label>Transaction ID (optional)
+            <input type="text" name="txnId" maxlength="60" autocomplete="off" placeholder="Bank reference, if any">
+          </label>
+        </div>
+        <div class="wide icon-row" id="extraRow">
+          <button type="button" class="icon-opt" id="splitIcon" aria-pressed="false" aria-label="Split this bill across categories" title="Split this bill">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12"/></svg>
+            <span>Split</span>
+          </button>
+          <button type="button" class="icon-opt" id="shareIcon" aria-label="Split with people" title="Split with people">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0"/><circle cx="17" cy="9" r="2.5"/><path d="M16 14.5a5 5 0 0 1 5 5"/></svg>
+            <span>People</span>
+          </button>
+          <button type="button" class="icon-opt" id="txnAdd" aria-pressed="false" aria-label="Transaction ID" title="Transaction ID">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M12 8v8"/></svg>
+            <span>Txn ID</span>
+          </button>
+          <button type="button" class="icon-opt" id="noteIcon" aria-pressed="false" aria-label="Note" title="Note">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16v12l-4 4H4z"/><path d="M16 20v-4h4"/><path d="M8 9h8M8 13h5"/></svg>
+            <span>Note</span>
+          </button>
+        </div>
+        <div class="wide"><button type="button" class="link-btn" id="moveLink">Move money between accounts</button></div>
+        <div class="acts"><button type="submit" class="primary" id="addBtn">Record expense</button><button type="button" class="ghost" id="expCancel" hidden>Cancel edit</button><button type="button" class="ghost danger" id="expDelete" hidden>Delete</button></div>
+      </form>
+    </div>
+
+    <div id="dueBox" hidden>
+      <div class="paid-head">
+        <h2>Upcoming</h2>
+        <button type="button" class="icon" id="dueToggle" aria-expanded="true"></button>
+      </div>
+      <ul class="list" id="dueList"></ul>
+    </div>
+
+    <div class="paid-head">
+      <h2>Completed</h2>
+      <div class="head-acts">
+        <button type="button" class="icon" id="amountEye" aria-pressed="true"></button>
+        <button type="button" class="icon" id="dayToggle" hidden></button>
+      </div>
+    </div>
+    <p class="empty" id="paidEmpty" hidden>Nothing completed this month yet.</p>
+    <ul class="list" id="paidList"></ul>
+  </section>
+
+  <!-- RECURRING -->
+  <section id="v-recurring" role="tabpanel" aria-labelledby="t-recurring" hidden>
+    <button type="button" class="primary add-toggle" id="recToggle" aria-expanded="false" aria-controls="recPanel">+ Add recurring</button>
+    <div id="recPanel" hidden>
+    <h2 id="recFormTitle">Add a recurring expense</h2>
+    <div class="form" id="loanPanel" hidden>
+      <label class="wide">Loan name
+        <input type="text" id="loanName" maxlength="120" placeholder="e.g. Home loan - SBI">
+      </label>
+      <label>Loan amount (₹)
+        <input type="number" id="loanAmt" min="0" step="0.01" inputmode="decimal">
+      </label>
+      <label>Interest rate (% a year)
+        <input type="number" id="loanRate" min="0" step="0.01" inputmode="decimal">
+      </label>
+      <label>Tenure (months)
+        <input type="number" id="loanMonths" min="1" step="1" inputmode="numeric">
+      </label>
+      <label>EMI (₹, optional)
+        <input type="number" id="loanEmi" min="0" step="0.01" inputmode="decimal">
+      </label>
+      <label class="wide"><span><input type="checkbox" id="loanPast"> This loan started before today</span></label>
+      <div class="wide" id="loanTxBox" hidden>
+        <p class="note">Interest changes and part payments since the loan started. Add each one; the outstanding updates after each.</p>
+        <div id="loanTxList"></div>
+        <div class="form" style="margin-top:8px">
+          <label>Type
+            <select id="loanTxType">
+              <option value="rate">Interest change</option>
+              <option value="prepay">Part payment</option>
+            </select>
+          </label>
+          <label>Date
+            <input type="date" id="loanTxDate">
+          </label>
+          <label class="wide" id="loanTxValLbl">New rate (% a year)
+            <input type="number" id="loanTxVal" min="0" step="0.01" inputmode="decimal">
+          </label>
+          <label class="wide">After this change
+            <select id="loanTxMode">
+              <option value="">Pick one</option>
+              <option value="end">EMI changes, end date kept</option>
+              <option value="tenure">EMI kept, tenure changes</option>
+            </select>
+          </label>
+          <div class="acts wide"><button type="button" class="ghost" id="loanTxAdd">Add transaction</button></div>
+        </div>
+      </div>
+      <label>Loan date
+        <input type="date" id="loanStart">
+      </label>
+      <label>First EMI date
+        <input type="date" id="loanFirst">
+      </label>
+      <div class="acts wide">
+        <button type="button" class="ghost" id="loanBack">Back</button>
+        <button type="button" class="primary" id="loanCalc">Show first two EMIs</button>
+      </div>
+      <div class="wide" id="loanCards"></div>
+      <p class="wide note" id="loanInfo" hidden></p>
+      <div class="acts wide">
+        <button type="button" class="primary" id="loanUse" disabled>Use this loan</button>
+      </div>
+    </div>
+    <form class="form" id="recForm" autocomplete="off">
+      <label class="wide">Name
+        <input type="text" name="name" maxlength="120" required placeholder="e.g. Home loan EMI">
+      </label>
+      <label>Usual amount (₹)
+        <input type="number" name="amount" min="0" step="0.01" inputmode="decimal" required>
+      </label>
+      <label>Due day of month
+        <input type="number" name="dueDay" min="1" max="31" step="1" inputmode="numeric" required>
+      </label>
+      <div class="pay wide" id="recCat"></div>
+      <button type="button" class="ghost wide" id="recLoanLink" hidden>+ Add a new loan</button>
+      <div class="wide" id="recLoanBanner" hidden style="border:1px solid var(--accent);border-radius:10px;padding:8px 10px;font-size:13px"></div>
+      <label class="wide">Type
+        <select name="kind" id="recKind">
+          <option value="expense">Expense (paid by how and from where)</option>
+          <option value="bill">Card bill payment (bank or cash pays a card)</option>
+        </select>
+      </label>
+      <div class="pay wide" id="recPay"></div>
+      <div id="recBill" class="wide" style="display:contents" hidden>
+        <label>Paid from (bank or cash)
+          <select id="recFrom"></select>
+        </label>
+        <label>Card it pays
+          <select id="recTo"></select>
+        </label>
+      </div>
+      <div class="wide" id="recSmsBox" hidden>
+        <div style="font-size:13px;color:var(--muted)">Bank SMS merchants: alerts whose merchant contains one of these names are matched to this bill.</div>
+        <div id="recSmsChips" style="margin-top:6px"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px">
+          <input type="text" id="recSmsAdd" maxlength="120" placeholder="Add a merchant name" style="flex:1;min-width:0">
+          <button type="button" id="recSmsAddBtn">Add</button>
+          <button type="button" id="recSmsClear">Unlink all</button>
+        </div>
+      </div>
+      <label>Starts
+        <input type="month" name="startMonth" required>
+      </label>
+      <label>Ends (optional)
+        <input type="month" name="endMonth">
+      </label>
+      <label class="wide">Merchant (optional)
+        <input type="text" name="merchant" maxlength="120" list="merchants" placeholder="e.g. HDFC Bank">
+      </label>
+      <label class="wide">Note (optional)
+        <textarea name="note" maxlength="300" rows="2" placeholder="e.g. Loan account ending 1234"></textarea>
+      </label>
+      <div class="acts">
+        <button type="button" class="ghost" id="recCancel" hidden>Cancel edit</button>
+        <button type="submit" class="primary" id="recSave">Save recurring expense</button>
+      </div>
+    </form>
+    </div>
+    <p class="note">Changes apply to unpaid months from now on. Months already paid are not changed.</p>
+    <p class="empty" id="recEmpty" hidden>No recurring expenses yet. Add rent, EMIs, subscriptions and bills here.</p>
+    <ul class="list" id="recList"></ul>
+  </section>
+  <section id="v-settings" class="float" role="dialog" aria-label="Settings" hidden>
+    <div class="float-head"><h2 id="settingsTitle">Settings</h2><button type="button" class="ghost" id="settingsClose">Close</button></div>
+
+    <div class="set-card">
+      <h3>Profile</h3>
+      <button type="button" class="set-row" id="whoOpen"><span>Name</span><span class="note" id="whoNow"></span></button>
+      <label class="set-row"><span>Mode</span>
+        <select id="modePick">
+          <option value="manual">Manual only</option>
+          <option value="sms">Bank SMS</option>
+          <option value="gmail">Gmail</option>
+          <option value="sms+gmail">Bank SMS and Gmail</option>
+        </select>
+      </label>
+      <button type="button" class="set-row" data-go="gearSms" data-sms id="bankAlertsRow"><span>Bank alerts</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Appearance</h3>
+      <label class="set-row"><span>Theme</span>
+        <select id="themePick">
+          <option value="system">Follow phone</option>
+          <option value="light">Light</option>
+          <option value="dark">Dark</option>
+        </select>
+      </label>
+      <button type="button" class="set-row" data-go="gearViews"><span>Configure views</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Expenses</h3>
+      <button type="button" class="set-row" data-go="gearCats"><span>Expense categories</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearCredCats"><span>Credit categories</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearEv"><span>Events</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" id="peopleOpen"><span>People names</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearReport"><span>Monthly report</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearExport"><span>Export and backup</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Cards and banks</h3>
+      <button type="button" class="set-row" data-go="gearAcc"><span>Accounts</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearWays"><span>Ways to pay</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card" id="nerdCard" hidden>
+      <h3>Nerd arena</h3>
+      <label class="set-row"><span>Nerd arena on</span><input type="checkbox" id="nerdOn"></label>
+      <button type="button" class="set-row" id="nerdVehiclesOpen"><span>Vehicles</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Reminders</h3>
+      <button type="button" class="set-row" data-go="gearRem"><span>Setup reminder / notification</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Security and privacy</h3>
+      <button type="button" class="set-row" data-go="gearSecurity"><span>PIN, biometric and privacy</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" data-go="gearConnection"><span>Connection and API key</span><span class="chev">›</span></button>
+    </div>
+
+    <div class="set-card">
+      <h3>Reset</h3>
+      <button type="button" class="set-row" id="resetOpen"><span>Reset this phone</span><span class="chev">›</span></button>
+      <div id="resetConfirm" hidden>
+        <p class="note" id="resetWarn"></p>
+        <input type="text" id="resetWord" autocomplete="off" placeholder="Type RESET to confirm" style="width:100%;box-sizing:border-box;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--fg);margin-bottom:8px">
+        <button type="button" class="primary" id="resetGo">Erase and restart</button>
+      </div>
+    </div>
+
+    <div class="set-card">
+      <h3>App</h3>
+      <button type="button" class="set-row" data-go="gearAbout"><span>About and version</span><span class="chev">›</span></button>
+    </div>
+  </section>
+
+  <!-- CATEGORIES -->
+  <section id="v-categories" class="float" role="dialog" aria-label="Expense categories" hidden>
+    <div class="float-head"><h2 class="title-line">Expense categories<button type="button" class="info-btn" id="catInfo" aria-expanded="false" aria-controls="catHelp" aria-label="How categories work">i</button></h2><button type="button" class="ghost" id="catClose">Close</button></div>
+    <div class="cat-tools">
+      <button type="button" class="add-link" id="catAddLink">+ Add a category</button>
+    </div>
+    <div class="cat-help" id="catHelp" hidden>
+      <p>Choose "Top level" for a new category, or a category to add a subcategory under it. Renaming keeps past entries. Deleting asks where their entries should go.</p>
+    </div>
+    <form class="form" id="catForm" autocomplete="off" hidden>
+      <label>Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. Fuel">
+      </label>
+      <label>Under
+        <select name="parent"></select>
+      </label>
+      <label>Monthly budget (optional)
+        <input type="number" name="budget" min="0" step="1" inputmode="decimal" placeholder="e.g. 3000">
+      </label>
+      <div class="acts"><button type="button" class="ghost" id="catCancel">Cancel</button><button type="submit" class="primary" id="catAdd">Add</button></div>
+    </form>
+    <h2>All categories</h2>
+    <p class="empty" id="catEmpty" hidden>No categories yet.</p>
+    <div class="cat-wrap" id="catList"></div>
+  </section>
+
+  <section id="v-report" class="float" role="dialog" aria-label="Monthly report" hidden>
+    <div class="float-head"><h2>Monthly report</h2><button type="button" class="ghost" id="reportClose">Close</button></div>
+    <div class="form">
+      <label class="wide">Month
+        <select id="reportMonth"></select>
+      </label>
+      <div class="acts">
+        <button type="button" class="ghost" id="reportCopy">Copy as text</button>
+        <button type="button" class="primary" id="reportPdf">Save as PDF</button>
+      </div>
+      <div id="reportReady" class="rs-ready" hidden>
+        <div class="rs-ready-text"><strong id="reportReadyName"></strong><span class="note" id="reportReadyAt"></span></div>
+        <div class="acts"><button type="button" class="ghost" id="reportDismiss">Dismiss</button><button type="button" class="primary" id="reportOpenFile">Open</button></div>
+      </div>
+      <p class="note wide" id="reportNote"></p>
+    </div>
+    <div class="rpt" id="reportBody"></div>
+    <textarea id="reportText" rows="8" readonly hidden></textarea>
+  </section>
+
+  <section id="v-people" class="float" role="dialog" aria-label="People names" hidden>
+    <div class="float-head"><h2>People names</h2><button type="button" class="ghost" id="peopleClose">Close</button></div>
+    <p class="note">Names suggested when you lend money or split a bill. Removing a name does not change what anyone owes.</p>
+    <p class="empty" id="peopleEmpty" hidden>No names yet.</p>
+    <ul class="list" id="peopleList"></ul>
+    <div class="acts"><button type="button" class="ghost danger" id="peopleClear" hidden>Clear all</button></div>
+  </section>
+
+  <section id="v-views" class="float" role="dialog" aria-label="Configure views" hidden>
+    <div class="float-head"><h2>Configure views</h2><button type="button" class="ghost" id="viewsClose">Close</button></div>
+    <div class="views" id="viewsList"></div>
+  </section>
+  <section id="v-alertdesign" class="float" role="dialog" aria-label="Alert card designer" hidden>
+    <div class="float-head"><h2>Alert card designer</h2><button type="button" class="ghost" id="alertDesignClose">Close</button></div>
+    <div class="view-card">
+      <p class="note">Pick a size, then choose what goes in each place. The card style stays the same. Sample data only.</p>
+      <div class="acts" id="alertDesignSizes"></div>
+    </div>
+    <div class="view-card"><h3 class="view-group">Preview</h3><ul class="list" id="alertDesignPreview"></ul></div>
+    <div class="view-card" style="display:flex;gap:8px">
+      <select id="alertDesignSign" aria-label="Amount sign" style="flex:1 1 0;min-width:0"><option value="arrow">Small arrows</option><option value="pm">+ and −</option><option value="words">Received and Paid</option><option value="diag">↗ and ↙</option><option value="none">None</option></select>
+      <select id="alertDesignActions" aria-label="Action buttons" style="flex:1 1 0;min-width:0"><option value="both">Buttons and swipe</option><option value="buttons">Buttons only</option><option value="swipe">Swipe only</option></select>
+    </div>
+    <div class="view-card"><h3 class="view-group">What goes where</h3><div id="alertDesignPalette"></div></div>
+    <p class="note" id="alertDesignStatus"></p>
+    <div class="acts"><button type="button" class="ghost" id="alertDesignReset">Reset to default</button><button type="button" id="alertDesignSave">Save</button></div>
+  </section>
+  <div id="nerdToast" role="status" hidden style="position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:12px;z-index:50;max-width:90%;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.25)"></div>
+  <section id="v-vehicles" class="float" role="dialog" aria-label="Vehicles" hidden>
+    <div class="float-head"><h2>Vehicles</h2><button type="button" class="ghost" id="vehiclesClose">Close</button></div>
+    <div class="set-card"><div id="nerdVehicles"></div></div>
+    <div class="acts"><button type="button" id="nerdVehNew">Add vehicle</button></div>
+  </section>
+  <section id="v-vehicle" class="float" role="dialog" aria-label="Vehicle" hidden>
+    <div class="float-head"><h2 id="vehTitle">Vehicle</h2><button type="button" class="ghost" id="vehClose">Close</button></div>
+    <div class="set-card" id="vehDetails"></div>
+    <div class="set-card">
+      <button type="button" class="set-row" id="vehEdit"><span>Edit details and papers</span><span class="chev">›</span></button>
+      <button type="button" class="set-row" id="vehRemove"><span id="vehRemoveText">Remove vehicle</span><span class="chev">›</span></button>
+    </div>
+  </section>
+  <section id="v-vehform" class="float" role="dialog" aria-label="Add or edit vehicle" hidden>
+    <div class="float-head"><h2 id="vehFormTitle">Add vehicle</h2><button type="button" class="ghost" id="nerdClose">Close</button></div>
+    <div class="view-card">
+      <label class="set-row"><span>Type</span><select id="nerdVehType"><option value="car">Car</option><option value="bike">Bike</option><option value="scooter" selected>Scooter</option></select></label>
+      <label class="set-row"><span>Petname (optional)</span><input id="nerdVehPet" type="text" placeholder="e.g. Blue Activa, Office car"></label>
+      <label class="set-row"><span>Vehicle number (optional)</span><input id="nerdVehNum" type="text" autocapitalize="characters" placeholder="e.g. KA01AB1234"></label>
+      <label class="set-row"><span>Fuel</span><select id="nerdVehFuel"><option value="petrol">Petrol</option><option value="diesel">Diesel</option><option value="electric">Electric</option><option value="cng">CNG</option><option value="na">N/A</option></select></label>
+      <label class="set-row"><span>PUC valid till (optional)</span><input id="nerdVehPuc" type="date"></label>
+      <label class="set-row"><span>Registration year (optional)</span><input id="nerdVehReg" type="text" inputmode="numeric" maxlength="4" placeholder="e.g. 2019"></label>
+      <label class="set-row"><span>Insurance valid till (optional)</span><input id="nerdVehIns" type="date"></label>
+      <label class="set-row"><span>Last service (optional)</span><input id="nerdVehSvc" type="date"></label>
+      <div class="acts"><button type="button" class="ghost" id="nerdVehCancel">Cancel</button><button type="button" id="nerdVehAdd">Add vehicle</button></div>
+      <p class="note" id="nerdStatus" hidden></p>
+    </div>
+  </section>
+  <section id="v-export" class="float" role="dialog" aria-label="Export and backup" hidden>
+    <div class="float-head"><h2>Export and backup</h2><button type="button" class="ghost" id="exportClose">Close</button></div>
+    <div class="view-card">
+      <h3 class="view-group title-line">Spreadsheet files (CSV)<button type="button" class="info-btn" data-info="csvHelp" aria-expanded="false" aria-label="About spreadsheet files">i</button></h3>
+      <div class="cat-help" id="csvHelp" hidden><p>Files download to your phone and open in Excel or Google Sheets.</p></div>
+      <div class="form" id="exportForm">
+        <label class="wide">Month
+          <select id="exportMonth"></select>
+        </label>
+        <div class="acts">
+          <button type="button" class="primary" id="exportMonthGo">Download this month</button>
+          <button type="button" class="ghost" id="exportAllGo">Download all entries</button>
+        </div>
+      </div>
+    </div>
+    <div class="view-card">
+      <h3 class="view-group title-line">Full backup<button type="button" class="info-btn" data-info="backupHelp" aria-expanded="false" aria-label="About the full backup">i</button></h3>
+      <div class="cat-help" id="backupHelp" hidden><p>A JSON file with everything in the app: categories, payment methods, events, recurring items and all entries. This app cannot restore from it yet.</p></div>
+      <div class="acts"><button type="button" class="primary" id="exportBackupGo">Download full backup (JSON)</button></div>
+    </div>
+    <p class="note" id="exportNote"></p>
+    <textarea id="exportText" rows="6" readonly hidden></textarea>
+  </section>
+
+  <!-- WHO IS USING THIS PHONE: asked on first run, changeable under Settings → This phone -->
+  <div id="whoBox" class="who-box" hidden>
+    <form class="who-card" id="whoForm" autocomplete="off">
+      <h2>Who is using this phone?</h2>
+      <p class="note">Your name is saved with each entry you add.</p>
+      <label>Name <input type="text" id="whoName" maxlength="30" required placeholder="e.g. Asha"></label>
+      <p class="note" id="whoPhone"></p>
+      <div class="acts"><button type="button" class="ghost" id="whoCancel">Cancel</button><button type="submit" class="primary">Save</button></div>
+    </form>
+  </div>
+
+  <!-- BANK SMS (from Settings → Expenses → Bank SMS). Order: 1. enable or disable, 2. start date, 3. authenticate. -->
+  <section id="v-sms" class="float" role="dialog" aria-label="Bank SMS" hidden>
+    <div class="float-head"><h2>Bank alerts</h2><button type="button" class="ghost" id="smsClose">Close</button></div>
+    <div class="set-card">
+      <label class="set-row" hidden><span>1. Read bank SMS</span><input type="checkbox" id="smsOn"></label>
+      <label class="set-row"><span>SMS: start reading from</span><input type="date" id="smsStart"></label>
+      <label class="set-row" id="gmailStartRow"><span>Gmail: start reading from</span><input type="date" id="gmailStart"></label>
+      <div class="acts"><button type="button" class="primary" id="smsAuth" hidden>3. Authenticate</button><button type="button" class="ghost" id="smsRefresh">Refresh SMS</button><button type="button" class="ghost" id="smsReread">Read again from start date</button></div>
+    <div class="set-row"><span>Restore ignored alerts from</span><input type="date" id="restoreFrom"></div>
+    <div class="acts"><button type="button" class="ghost" id="smsRestore">Restore ignored alerts</button></div>
+    <p class="note" id="restoreNote"></p>
+      <p class="note" id="smsStatus"></p>
+      <label class="set-row"><span>Debug messages</span><input type="checkbox" id="dbgOn"></label>
+    </div>
+    <div class="set-card" id="smsFoundCard" hidden>
+      <h3>Found in bank alerts</h3>
+      <p class="note">Accounts and cards seen in your bank alerts. Add the ones you use.</p>
+      <ul class="list" id="smsFoundList"></ul>
+    </div>
+    <details class="sms-unknown" id="smsUnknownBox" hidden><summary></summary><ul id="smsUnknownList"></ul></details>
+    <div class="set-card" id="gmailScanCard">
+      <h3>Gmail messages not read yet</h3>
+      <div class="acts"><button type="button" class="ghost" id="gmailScan">Scan Gmail</button><button type="button" class="ghost" id="gmailForceSync">Sync alerts</button></div>
+      <p class="note" id="gmailSyncNote"></p>
+      <ul class="list" id="gmailScanList"></ul>
+    </div>
+    <p class="note">Alerts appear under This month. + makes an entry from one. Tap an alert, then × to ignore it.</p>
+  </section>
+
+  <!-- NEW RULE: from an SMS or Gmail message. Mark the parts that change; the template is checked live. -->
+  <section id="v-rule" class="float" role="dialog" aria-label="New rule" hidden>
+    <div class="float-head"><h2 id="ruleTitle">New rule</h2></div>
+    <div class="set-card">
+      <p class="note" id="ruleFrom"></p>
+      <label class="set-row rule-text"><span>Select the part that changes, then tap a mark</span>
+        <textarea id="ruleTemplate" rows="6"></textarea>
+      </label>
+      <div class="rule-marks">
+        <button type="button" class="ghost" data-mark="amount">Amount</button>
+        <button type="button" class="ghost" data-mark="last4">Last 4</button>
+        <button type="button" class="ghost" data-mark="merchant">Merchant</button>
+        <button type="button" class="ghost" data-mark="date">Date</button>
+        <button type="button" class="ghost" data-mark="ref">Reference</button>
+        <button type="button" class="ghost" data-mark="way">Way</button>
+        <button type="button" class="ghost" data-mark="optional">Optional</button>
+        <button type="button" class="ghost" data-mark="skip">Ignore part</button>
+      </div>
+      <p class="note" id="ruleResult"></p>
+      <label class="set-row"><span>Money</span><select id="ruleKind"><option value="debit">Money out</option><option value="credit">Money in</option><option value="balance">Bank balance</option></select></label>
+      <label class="set-row"><span>Bank or card name</span><input id="ruleBank" type="text" list="ruleBankList" placeholder="e.g. SBI Card" autocomplete="off"></label>
+      <datalist id="ruleBankList"></datalist>
+      <p class="note" id="ruleBankNote"></p>
+      <label class="set-row"><span>Account type</span><select id="ruleAccount"><option value="bank">Bank account</option><option value="credit">Credit card</option></select></label>
+      <label class="set-row" id="ruleSenderRow"><span>Sender email</span><input id="ruleSender" type="text" autocomplete="off"></label>
+      <div class="acts"><button type="button" class="ghost" id="ruleCancel">Cancel</button><button type="button" class="primary" id="ruleSave">Save rule</button></div>
+      <p class="note" id="ruleStatus"></p>
+    </div>
+  </section>
+
+  <!-- WHAT'S NEW (shown once after an install or upgrade) -->
+  <section id="v-release" class="float" role="dialog" aria-labelledby="releaseTitle" hidden>
+    <div class="float-head"><h2 id="releaseTitle"></h2></div>
+    <ul class="note" id="releaseList" style="margin:0;padding-left:18px;display:grid;gap:6px"></ul>
+    <div class="acts"><button type="button" id="releaseClose">Got it</button></div>
+  </section>
+  <!-- ABOUT (from Settings → About). Version and developer details come from APP_INFO in the script. -->
+  <section id="v-about" class="float" role="dialog" aria-label="About" hidden>
+    <div class="float-head"><h2>About</h2><button type="button" class="ghost" id="aboutClose">Close</button></div>
+    <div class="set-card">
+      <h3>App</h3>
+      <p><strong id="aboutName"></strong></p>
+      <p class="note">Version <span id="aboutVersion"></span> (build <span id="aboutBuild"></span>)</p>
+      <p class="note">Released <span id="aboutDate"></span></p>
+    </div>
+    <div class="set-card">
+      <h3>Data</h3>
+      <p class="note">Your entries live in your own Google Sheet. This phone keeps a local copy for speed. Nothing is sent to the developer.</p>
+    </div>
+  </section>
+
+  <!-- REMINDERS (second page from Settings) -->
+  <section id="v-reminders" class="float" role="dialog" aria-label="Reminders" hidden>
+    <div class="float-head"><h2>Reminders</h2><button type="button" class="ghost" id="remClose">Close</button></div>
+    <div class="rem-block">
+      <label class="set-row"><span>Morning notification</span><input type="checkbox" id="remMorningOn"></label>
+      <div class="rem-sub" id="remMorningSub">
+        <label class="set-row"><span>Morning time</span><input type="time" id="remMorningTime"></label>
+        <label class="set-row"><span>Store visits</span><input type="checkbox" id="remMorningVisits"></label>
+        <label class="set-row"><span>Bills due today</span><input type="checkbox" id="remMorningBills"></label>
+        <label class="set-row" data-sms><span>Bank alerts to review</span><input type="checkbox" id="remMorningAlerts"></label>
+      </div>
+    </div>
+    <div class="rem-block">
+      <label class="set-row"><span>Evening notification</span><input type="checkbox" id="remEveningOn"></label>
+      <div class="rem-sub" id="remEveningSub">
+        <label class="set-row"><span>Evening time</span><input type="time" id="remEveningTime"></label>
+        <label class="set-row"><span>Store visits</span><input type="checkbox" id="remEveningVisits"></label>
+        <label class="set-row"><span>Bills due today</span><input type="checkbox" id="remEveningBills"></label>
+        <label class="set-row" data-sms><span>Bank alerts to review</span><input type="checkbox" id="remEveningAlerts"></label>
+      </div>
+    </div>
+  </section>
+
+  <section id="v-events" class="float" role="dialog" aria-label="Events" hidden>
+    <div class="float-head"><h2 class="title-line">Events<button type="button" class="info-btn" data-info="evHelp" aria-expanded="false" aria-label="About events">i</button></h2><button type="button" class="ghost" id="evClose">Close</button></div>
+    <div class="cat-help" id="evHelp" hidden><p>An event is a tag you can put on any entry, such as a trip or an anniversary. It doesn't change the month or the category. Close an event when it's over: closed events stay in History but are hidden from new entries.</p></div>
+    <h2>Add an event</h2>
+    <form class="form" id="evForm" autocomplete="off">
+      <label class="wide">Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. Ooty trip, Anniversary">
+      </label>
+      <div class="acts"><button type="submit" class="primary" id="evAdd">Add</button></div>
+    </form>
+    <h2>All events</h2>
+    <p class="empty" id="evEmpty" hidden>No events yet.</p>
+    <ul class="list" id="evList"></ul>
+  </section>
+
+  <section id="v-payments" class="float" role="dialog" aria-label="Payment categories" hidden>
+    <div class="float-head"><h2>Payment categories</h2><button type="button" class="ghost" id="payClose">Close</button></div>
+    <h2>Add an item</h2>
+    <form class="form" id="payForm" autocomplete="off">
+      <label>Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. ICICI account">
+      </label>
+      <label>Type
+        <select name="kind">
+          <option value="method">Payment method</option>
+          <option value="account">Account or card</option>
+          <option value="verify">Verify app</option>
+        </select>
+      </label>
+      <label class="wide">Under (for accounts and verify apps)
+        <select name="parent"></select>
+      </label>
+      <div class="wide" id="accFields" hidden>
+        <label>Account type
+          <select name="accType">
+            <option value="bank">Bank account</option>
+            <option value="debit">Debit card (spends from a bank)</option>
+            <option value="credit">Credit card</option>
+          </select>
+        </label>
+        <div class="pay wide" id="balFields">
+          <label>Balance now (₹)
+            <input type="number" name="openingBalance" step="0.01" inputmode="decimal" value="0">
+          </label>
+          <label>Balance as of
+            <input type="date" name="asOf">
+          </label>
+        </div>
+        <label class="wide" id="debitFields" hidden>Linked bank (the bank this card spends from)
+          <select name="linkedBank"></select>
+        </label>
+        <div class="pay wide" id="ccFields" hidden>
+          <label>Billing date (statement date)
+            <input type="date" name="billingDate">
+          </label>
+          <label>Due after (days)
+            <input type="number" name="dueAfter" min="1" max="60" step="1" inputmode="numeric">
+          </label>
+          <label class="wide">Or pick the due date
+            <input type="date" name="dueDate">
+          </label>
+          <label>Cutoff time (later payments count in the next cycle)
+            <input type="time" name="cutoffTime" value="23:59">
+          </label>
+          <p class="note wide" id="dueCalc" hidden></p>
+        </div>
+      </div>
+      <div class="acts"><button type="submit" class="primary" id="payAdd">Add</button></div>
+    </form>
+    <p class="note">Methods are the top level. Accounts and verify apps sit under a method. Renaming keeps past entries. Deleting asks where their entries should go.</p>
+    <h2>All payment items</h2>
+    <p class="empty" id="payEmpty" hidden>No payment items yet.</p>
+    <ul class="list" id="payList"></ul>
+  </section>
+
+  <!-- CREDIT CATEGORIES: salary, interest, other -->
+  <section id="v-credcats" class="float" role="dialog" aria-label="Credit categories" hidden>
+    <div class="float-head"><h2>Credit categories</h2><button type="button" class="ghost" id="credCatsClose">Close</button></div>
+    <div class="cat-tools">
+      <button type="button" class="add-link" id="credAddLink">+ Add a category</button>
+    </div>
+    <form class="form" id="credCatForm" autocomplete="off" hidden>
+      <label>Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. Freelance">
+      </label>
+      <label>Under
+        <select id="credUnder"></select>
+      </label>
+      <div class="acts"><button type="button" class="ghost" id="credCatCancel">Cancel</button><button type="submit" class="primary" id="credCatAdd">Add</button></div>
+    </form>
+    <h2>All categories</h2>
+    <p class="empty" id="credCatEmpty" hidden>No credit categories yet.</p>
+    <div class="wide"><button type="button" class="ghost" id="credCatSeed">Add the usual three (Salary, Interest, Other)</button></div>
+    <div class="cat-wrap" id="credCatList"></div>
+  </section>
+
+  <!-- ACCOUNTS: one card per bank, card or cash pot -->
+  <section id="v-accounts" class="float" role="dialog" aria-label="Accounts" hidden>
+    <div class="float-head"><h2 class="title-line">Accounts<button type="button" class="info-btn" data-info="accHelp" aria-expanded="false" aria-label="About accounts">i</button></h2><button type="button" class="ghost" id="accClose">Close</button></div>
+    <div class="cat-help" id="accHelp" hidden><p>Each bank, card or cash pot is one card. Tap it to tick the ways you pay with it. Ways come from Settings → Ways to pay.</p></div>
+    <button type="button" class="add-link" id="accAddLink">+ Add an account</button>
+    <form class="form" id="accForm" autocomplete="off" hidden>
+      <label>Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. HDFC savings">
+      </label>
+      <label>Last 4 digits (optional)
+        <input type="text" name="last4" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="e.g. 5678">
+      </label>
+      <label>Type
+        <select name="type">
+          <option value="bank">Bank account</option>
+          <option value="debit">Debit card</option>
+          <option value="credit">Credit card</option>
+          <option value="cash">Cash</option>
+        </select>
+      </label>
+      <div id="accBalFields" style="display:contents">
+        <label>Balance now (₹)
+          <input type="number" name="balance" step="0.01" inputmode="decimal" value="0">
+        </label>
+        <label>Balance as of
+          <input type="date" name="asOf">
+        </label>
+      </div>
+      <div class="pay wide" id="accCredit" hidden>
+        <label>Billing date
+          <input type="date" name="billingDate">
+        </label>
+        <label>Due after (days)
+          <input type="number" name="dueAfter" min="1" max="60" step="1" inputmode="numeric">
+        </label>
+        <label>Cutoff time (later payments count in the next cycle)
+          <input type="time" name="cutoffTime" value="23:59">
+        </label>
+      </div>
+      <div class="pay wide" id="accDebit" hidden>
+        <label>Linked bank (the bank this card spends from)
+          <select name="linkedBank"></select>
+        </label>
+      </div>
+      <div class="acts"><button type="button" class="ghost" id="accCancel">Cancel</button><button type="submit" class="primary" id="accAdd">Add account</button></div>
+    </form>
+    <h2>All accounts</h2>
+    <p class="empty" id="accEmpty" hidden>No accounts yet. Add a bank, card or cash pot above.</p>
+    <div id="accList"></div>
+  </section>
+
+  <!-- WAYS TO PAY -->
+  <section id="v-ways" class="float" role="dialog" aria-label="Ways to pay" hidden>
+    <div class="float-head"><h2 class="title-line">Ways to pay <button type="button" class="info-btn" data-info="waysHelp" aria-expanded="false" aria-label="About ways to pay">i</button></h2><button type="button" class="ghost" id="waysClose">Close</button></div>
+    <div class="cat-help" id="waysHelp" hidden><p>How you pay: UPI, Netbanking, Online, Swipe. Pick which account types each one works with. Verify apps (for example GPay) sit under the ways you pay with them. Tap a way to see its verify apps.</p></div>
+    <div class="add-links">
+      <button type="button" class="link-btn" id="waysAddOpen">+ Add a way</button>
+      <button type="button" class="link-btn" id="verifyAddOpen">+ Add verify app</button>
+    </div>
+    <form class="form" id="waysForm" autocomplete="off" hidden>
+      <h2 class="wide" id="waysFormTitle">Add a way</h2>
+      <label class="wide">Name
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. Amazon Pay">
+      </label>
+      <fieldset class="wide chk-group">
+        <legend class="note">Works with</legend>
+        <label class="chk-row"><input type="checkbox" name="applies" value="bank"> Bank account</label>
+        <label class="chk-row"><input type="checkbox" name="applies" value="debit"> Debit card</label>
+        <label class="chk-row"><input type="checkbox" name="applies" value="credit"> Credit card</label>
+        <label class="chk-row"><input type="checkbox" name="applies" value="cash"> Cash</label>
+      </fieldset>
+      <div class="acts"><button type="button" class="ghost" id="waysCancel">Cancel</button><button type="submit" class="primary" id="waysAdd">Add</button></div>
+    </form>
+    <form class="form" id="verifyForm" autocomplete="off" hidden>
+      <h2 class="wide" id="verifyFormTitle">Add verify app</h2>
+      <label class="wide">App
+        <input type="text" name="name" maxlength="60" required placeholder="e.g. GPay">
+      </label>
+      <fieldset class="wide chk-group" id="verifyWays">
+        <legend class="note">Enrolled under these ways</legend>
+      </fieldset>
+      <div class="acts"><button type="button" class="ghost" id="verifyCancel">Cancel</button><button type="submit" class="primary" id="verifyAdd">Add</button></div>
+    </form>
+    <h2>All ways</h2>
+    <p class="empty" id="waysEmpty" hidden>No ways yet.</p>
+    <div class="wide"><button type="button" class="ghost" id="waysSeed">Add the usual four (UPI, Netbanking, Online, Swipe)</button></div>
+    <ul class="list" id="waysList"></ul>
+  </section>
+
+  <!-- HISTORY -->
+  <section id="v-history" role="tabpanel" aria-labelledby="t-history" hidden>
+    <div class="monthbar">
+      <label>Month <input type="month" id="hMonth"></label>
+      <label>Group by
+        <select id="hGroup">
+          <option value="category">Category</option>
+          <option value="subcategory">Subcategory</option>
+          <option value="method">Paid via</option>
+        </select>
+      </label>
+    </div>
+    <div class="monthbar" id="hEventRow">
+      <label>Event <select id="hEvent"></select></label>
+    </div>
+    <div class="seg" id="hMode" role="group" aria-label="Show">
+      <button type="button" data-mode="spend" aria-pressed="true">Spending</button>
+      <button type="button" data-mode="income" aria-pressed="false">Income</button>
+      <button type="button" data-mode="all" aria-pressed="false">All</button>
+    </div>
+    <label class="chk-row" id="hXferRow" hidden><input type="checkbox" id="hXfer"> Show transfers</label>
+    <div class="summary">
+      <div><span class="k">Spent</span><strong id="hTotal">₹0</strong></div>
+      <div><span class="k">Received</span><strong id="hIn">₹0</strong></div>
+      <div><span class="k">Payments</span><strong id="hCount">0</strong></div>
+    </div>
+    <div class="hbox" id="hBudgetBox" hidden>
+      <h2>Budgets this month</h2>
+      <p class="empty" id="hBudEmpty" hidden>No category has a budget yet. Set one under Categories.</p>
+      <div id="hBudgets"></div>
+    </div>
+    <div class="chart" id="hChart">
+      <svg id="donut" viewBox="0 0 180 180" role="img" aria-label="Spend breakdown"></svg>
+      <ul class="legend" id="legend"></ul>
+    </div>
+
+    <div id="hMerch">
+    <h2>Top merchants</h2>
+    <p class="empty" id="merchEmpty" hidden>No merchants recorded for this month.</p>
+    <ul class="list" id="merchList"></ul>
+    </div>
+
+    <h2 id="hListTitle">Spending this month</h2>
+    <p class="empty" id="hEmpty" hidden>No payments recorded for this month.</p>
+    <ul class="list" id="hList"></ul>
+  </section>
+
+  <!-- BALANCES -->
+  <section id="v-balances" role="tabpanel" aria-labelledby="t-balances" hidden>
+    <div class="acts"><button type="button" class="ghost" id="balReadBtn">Read balances</button></div>
+    <div id="balReadBox" hidden></div>
+    <div class="monthbar">
+      <label>Show
+        <select id="balView">
+          <option value="each">Each account</option>
+          <option value="combined">Combined</option>
+        </select>
+      </label>
+    </div>
+    <div class="summary">
+      <div><span class="k">In banks and cash</span><strong id="balAssets">₹0</strong></div>
+      <div><span class="k">Owed on cards</span><strong id="balOwed">₹0</strong></div>
+      <div><span class="k">Net worth</span><strong id="balNet">₹0</strong></div>
+      <div><span class="k">Net debt</span><strong id="balDebt">₹0</strong></div>
+    </div>
+    <p class="empty" id="balEmpty" hidden>No bank, card or cash pot yet. Add one under Settings → Accounts.</p>
+    <div id="loanBalList" class="loan-bal" hidden></div>
+    <div id="balList"></div>
+  </section>
+
+  <section id="v-loan" hidden>
+    <div class="ledger-head"><button type="button" class="ghost" id="loanBack">← Balances</button><h2 id="loanTitle"></h2></div>
+    <div class="summary">
+      <div><span class="k">Loan</span><strong id="loanPrin">₹0</strong></div>
+      <div><span class="k">Repaid so far</span><strong id="loanRepaid">₹0</strong></div>
+      <div><span class="k">Balance now</span><strong id="loanNowBal">₹0</strong></div>
+      <div><span class="k">Interest paid to date</span><strong id="loanIntPaid">₹0</strong></div>
+    </div>
+    <p class="note loan-terms" id="loanMeta"></p>
+    <details class="loan-sched">
+      <summary>Repayment schedule</summary>
+      <div style="overflow-x:auto"><table class="loan-table" id="loanTable"></table></div>
+      <div class="acts"><button type="button" id="loanSaveSched">Save schedule</button></div>
+    </details>
+    <div class="acts"><button type="button" class="primary" id="loanSaveReport">Save full report</button></div>
+    <p class="note" id="loanPdfStatus" hidden></p>
+  </section>
+
+  <!-- PIVOT -->
+  <section id="v-owed" role="tabpanel" aria-labelledby="t-owed" hidden>
+    <div class="monthbar"><strong>Owed to me</strong> <span class="note" id="owedTotal"></span></div>
+    <details class="owed-add">
+      <summary>+ Lend money to a friend</summary>
+      <div class="form" style="margin-top:8px">
+        <label class="wide">Friend's name
+          <input type="text" id="owedAddName" maxlength="120" placeholder="e.g. Ravi">
+        </label>
+        <label>Amount lent (₹)
+          <input type="number" id="owedAddAmt" min="0" step="0.01" inputmode="decimal">
+        </label>
+        <label>Date lent
+          <input type="date" id="owedAddDate">
+        </label>
+        <div class="acts wide"><button type="button" class="primary" id="owedAddBtn">Add to owed to me</button></div>
+      </div>
+      <p class="note">A friend loan has no schedule. Record each repayment with "Record repayment".</p>
+    </details>
+    <ul id="owedList" style="list-style:none;padding:0;margin:0;display:grid;gap:8px"></ul>
+    <p class="note" id="owedEmpty" hidden>Nobody owes you anything right now.</p>
+  </section>
+  <section id="v-ledger" hidden>
+    <div class="ledger-head"><button type="button" class="ghost" id="ledgerBack">← Balances</button><h2 id="ledgerTitle"></h2></div>
+    <div class="ledger-tools">
+      <div class="period-bar">
+        <button type="button" class="ghost" id="ledPrev" aria-label="Previous period">‹</button>
+        <span id="ledPeriod"></span>
+        <button type="button" class="ghost" id="ledNext" aria-label="Next period">›</button>
+      </div>
+      <button type="button" class="ghost" id="ledSort"></button>
+    </div>
+    <p class="note" id="ledPeriodNote"></p>
+    <div class="summary">
+      <div><span class="k">Opening</span><strong id="ledOpen">₹0</strong></div>
+      <div><span class="k">Money in</span><strong id="ledIn">₹0</strong></div>
+      <div><span class="k">Money out</span><strong id="ledOut">₹0</strong></div>
+      <div><span class="k" id="ledNowLabel">Balance now</span><strong id="ledNow">₹0</strong></div>
+    </div>
+    <p class="note" id="ledCheck"></p>
+    <div class="ledger-charts">
+      <div><h2>Where the money went</h2><div id="ledPie"></div></div>
+      <div><h2>Spending by month</h2><div id="ledTrend"></div></div>
+    </div>
+    <h2>Every entry that moved this balance</h2>
+    <ul class="list" id="ledList"></ul>
+  </section>
+  <section id="v-pivot" role="tabpanel" aria-labelledby="t-pivot" hidden>
+    <div class="pv-filters">
+      <label>Category
+        <select id="pvCat"></select>
+      </label>
+      <label>Period
+        <select id="pvPreset">
+          <option value="this">This month</option>
+          <option value="last">Last month</option>
+          <option value="month">A specific month</option>
+          <option value="year">A whole year</option>
+          <option value="all">All expenses from start</option>
+          <option value="custom">Custom (dates below)</option>
+        </select>
+      </label>
+      <label>Pick
+        <input type="month" id="pvArg" hidden aria-label="Month or year">
+      </label>
+    </div>
+    <div class="pv-filters">
+      <label>From <input type="date" id="pvFrom"></label>
+      <label>To <input type="date" id="pvTo"></label>
+    </div>
+    <p class="note" id="pvNote"></p>
+
+    <div class="chart" id="pivPie">
+      <svg id="pvDonut" viewBox="0 0 180 180" role="img" aria-label="Spend breakdown for the period"></svg>
+      <ul class="legend" id="pvLegend"></ul>
+    </div>
+
+    <div class="hbox" id="pivItems">
+      <div id="pvItemList"></div>
+    </div>
+
+    <div class="hbox" id="pivTrend">
+      <h2>Trend</h2>
+      <div class="pv-filters">
+        <label>Trend for
+          <select id="pvItem"></select>
+        </label>
+        <label>Group by
+          <select id="pvGroup">
+            <option value="day">Day</option>
+            <option value="week">Week</option>
+            <option value="month">Month</option>
+          </select>
+        </label>
+        <label>Chart
+          <select id="pvChart">
+            <option value="bar">Bar chart</option>
+            <option value="line">Line chart</option>
+          </select>
+        </label>
+      </div>
+      <p class="note" id="pvTrendNote"></p>
+      <div id="pvTrendBox"></div>
+    </div>
+  </section>
+</main>
+
+<script src="js/connection.js"></script>
+<script src="js/startup.js"></script>
+<!-- Device lock (built from www/js/security/*.js by "npm run build"). Must load before the app script. -->
+<script src="js/security.bundle.js"></script>
+<script src="js/loan.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
