@@ -875,7 +875,7 @@
       <label>Name
         <input type="text" name="name" maxlength="60" required placeholder="e.g. HDFC savings">
       </label>
-      <label>Last 4 digits (optional)
+      <label><span id="accLast4Label">Last 4 digits (optional)</span>
         <input type="text" name="last4" maxlength="4" inputmode="numeric" autocomplete="off" placeholder="e.g. 5678">
       </label>
       <label>Type
@@ -885,6 +885,15 @@
           <option value="credit">Credit card</option>
           <option value="cash">Cash</option>
         </select>
+      </label>
+      <label id="accRole" hidden>Card
+        <select name="role">
+          <option value="main">Main card</option>
+          <option value="addon">Add-on card</option>
+        </select>
+      </label>
+      <label id="accMain" class="wide" hidden>Main card this add-on belongs to
+        <select name="mainCard"></select>
       </label>
       <div id="accBalFields" style="display:contents">
         <label>Balance now (₹)

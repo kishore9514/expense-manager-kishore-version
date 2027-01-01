@@ -4951,25 +4951,14 @@ $("expDelete").hidden = false;
     meta.className = "meta";
     meta.textContent = `${typeWords[s.type] || "account"} · seen in ${s.keys.length} alert${s.keys.length === 1 ? "" : "s"}`;
     main.append(nm, meta);
-    // A credit card can also be an add-on of a card already added. Its alerts then count on that card.
-    const mains = s.type === "credit" ? accountsOf().filter((a) => a.type === "credit") : [];
-    const add = button(mains.length ? "Add as main card" : "Add", "primary");
+    const add = button("Add", "primary");
     add.addEventListener("click", () => addFoundCard(s));
     const later = button("Not now", "ghost");
     later.addEventListener("click", () => {
       try { localStorage.setItem(SMS_NOT_KEY, JSON.stringify([...smsDismissed(), s.key])); } catch (e) { /* ignore */ }
       renderFound();
     });
-    if (!mains.length) { li.append(main, add, later); return li; }
-    const pick = document.createElement("select");
-    pick.setAttribute("aria-label", `Add ${s.bank} ${s.last4} as an add-on card`);
-    pick.append(new Option("Add-on of…", ""));
-    mains.forEach((a) => pick.append(new Option(a.name, a.id)));
-    pick.addEventListener("change", () => addAddOn(pick.value, s.last4));
-    [add, pick, later].forEach((el) => { el.style.minHeight = "40px"; });
-    li.style.flexWrap = "wrap";
-    main.style.flexBasis = "100%";
-    li.append(main, add, pick, later);
+    li.append(main, add, later);
     return li;
   };
   const renderFound = () => {
@@ -4983,18 +4972,6 @@ $("expDelete").hidden = false;
     $("cardFoundBox").hidden = !items.length;
     $("smsFoundCard").hidden = !items.length;
   };
-  const addAddOn = async (id, last4) => {
-    const a = accountsOf().find((x) => x.id === id);
-    if (!a) return;
-    const addOns = [...new Set([...(a.addOns || []), last4])];
-    const ok = await write(() => payCol.doc(a.id).update({ addOns }), "Could not save the add-on card.");
-    if (ok === null) return;
-    a.addOns = addOns;
-    setStatus(`••${last4} added as an add-on of ${a.name}.`);
-    renderFound();
-    smsRender(allAlerts());
-    renderAll();
-  };
   // Opens the Accounts form with the bank, last 4 digits and type filled in. Saving it removes the suggestion.
   const addFoundCard = (s) => {
     $("gearAcc").click();
@@ -5003,6 +4980,7 @@ $("expDelete").hidden = false;
     f.name.value = `${s.bank} ••${s.last4}`;
     f.last4.value = s.last4;
     f.type.value = s.type;
+    f.role.value = "main";
     f.type.dispatchEvent(new Event("change"));
     f.name.focus();
   };
@@ -7262,16 +7240,6 @@ $("expDelete").hidden = false;
     last4I.placeholder = "e.g. 5678";
     last4I.value = a.last4 || "";
     nameRow.append(lab("Last 4 (optional)", last4I));
-    let addOnI = null;
-    if (a.type === "credit") {
-      addOnI = document.createElement("input");
-      addOnI.type = "text";
-      addOnI.inputMode = "numeric";
-      addOnI.autocomplete = "off";
-      addOnI.placeholder = "e.g. 1234, 5678";
-      addOnI.value = (a.addOns || []).join(", ");
-      form.append(field("Add-on cards: last 4 digits (optional)", addOnI));
-    }
     const markUI = bankMarkSection(a);
     form.append(markUI.el);
     let balI = null;
@@ -7369,11 +7337,6 @@ $("expDelete").hidden = false;
       const last4 = last4I.value.trim();
       if (last4 && !/^\d{4}$/.test(last4)) return setStatus("Enter exactly 4 digits, or leave it empty.", true);
       data.last4 = last4 || null;
-      if (addOnI) {
-        const addOns = addOnI.value.split(/[\s,]+/).filter(Boolean);
-        if (addOns.some((d) => !/^\d{4}$/.test(d))) return setStatus("Each add-on card needs exactly 4 digits.", true);
-        data.addOns = [...new Set(addOns)];
-      }
       if (balI) {
         data.openingBalance = Number(balI.value || 0);
         data.asOf = asI.value || localDate();
@@ -7567,6 +7530,64 @@ $("expDelete").hidden = false;
     return box;
   };
 
+  // An add-on card is kept on its main card (addOns, addOnNames), so there is one balance and one bill.
+  const addOnName = (a, last4) => (a.addOnNames || {})[last4] || `Add-on ••${last4}`;
+  const saveAddOns = async (a, addOns, addOnNames) => {
+    const ok = await write(() => payCol.doc(a.id).update({ addOns, addOnNames }), "Could not save the add-on card.");
+    if (ok === null) return false;
+    a.addOns = addOns;
+    a.addOnNames = addOnNames;
+    return true;
+  };
+  const dropAddOn = (a, last4) => {
+    const names = { ...(a.addOnNames || {}) };
+    delete names[last4];
+    return saveAddOns(a, (a.addOns || []).filter((d) => d !== last4), names);
+  };
+  const addOnCard = (a, last4) => {
+    const key = `${a.id}:${last4}`;
+    const card = document.createElement("div");
+    card.className = "acc";
+    const head = document.createElement("button");
+    head.type = "button";
+    head.className = "acc-head";
+    const left = document.createElement("div");
+    left.style.minWidth = "0";
+    const nm = document.createElement("div");
+    nm.className = "nm";
+    nm.textContent = addOnName(a, last4);
+    const faded = document.createElement("div");
+    faded.className = "acc-faded";
+    faded.textContent = `••${last4} · add-on of ${a.name}`;
+    left.append(nm, faded);
+    const kind = document.createElement("span");
+    kind.className = "tag";
+    kind.textContent = "Add-on card";
+    head.append(left, kind);
+    head.addEventListener("click", () => {
+      accOpen = accOpen === key ? null : key;
+      accPanel = null;
+      renderAccounts();
+    });
+    card.append(head);
+    if (accOpen === key) {
+      const body = document.createElement("div");
+      body.className = "acc-body";
+      const remove = button("Remove add-on card", "ghost danger", "button");
+      remove.addEventListener("click", async () => {
+        if (remove.dataset.armed !== "1") { remove.dataset.armed = "1"; remove.textContent = "Tap again to remove"; return; }
+        if (!(await dropAddOn(a, last4))) return;
+        accOpen = null;
+        setStatus("Add-on card removed. Past entries stay on the main card.");
+        renderAccounts();
+        renderFound();
+      });
+      body.append(remove);
+      card.append(body);
+    }
+    return card;
+  };
+
   const renderAccounts = () => {
     const box = $("accList");
     box.textContent = "";
@@ -7647,6 +7668,7 @@ $("expDelete").hidden = false;
         card.append(body);
       }
       box.append(card);
+      (a.addOns || []).forEach((last4) => box.append(addOnCard(a, last4)));
     });
   };
 
@@ -7654,13 +7676,29 @@ $("expDelete").hidden = false;
   const fillAccBanks = (selected) => {
     fillAccSelect($("accForm").elements.linkedBank, accountsOf().filter((b) => b.type === "bank"), selected, "Pick a bank");
   };
-  $("accForm").elements.type.addEventListener("change", () => {
-    const type = $("accForm").elements.type.value;
-    $("accCredit").hidden = type !== "credit";
+  const isAddOnForm = () => $("accForm").elements.type.value === "credit" && $("accForm").elements.role.value === "addon";
+  // Shows only the fields the chosen type and card kind need.
+  const syncAccForm = () => {
+    const el = $("accForm").elements;
+    const type = el.type.value;
+    const addOn = isAddOnForm();
+    $("accRole").hidden = type !== "credit";
+    $("accMain").hidden = !addOn;
+    $("accCredit").hidden = type !== "credit" || addOn;
     $("accDebit").hidden = type !== "debit";
-    // A debit card has no balance of its own: its spending comes out of the linked bank.
-    $("accBalFields").hidden = type === "debit";
-    if (type === "debit") fillAccBanks(null);
+    // A debit card has no balance of its own: its spending comes out of the linked bank. An add-on uses its main card's.
+    $("accBalFields").hidden = type === "debit" || addOn;
+    el.name.required = !addOn;
+    $("accLast4Label").textContent = addOn ? "Last 4 digits" : "Last 4 digits (optional)";
+    $("accAdd").textContent = addOn ? "Add add-on card" : "Add account";
+  };
+  $("accForm").elements.type.addEventListener("change", () => {
+    if ($("accForm").elements.type.value === "debit") fillAccBanks(null);
+    syncAccForm();
+  });
+  $("accForm").elements.role.addEventListener("change", () => {
+    if (isAddOnForm()) fillAccSelect($("accForm").elements.mainCard, accountsOf().filter((c) => c.type === "credit"), null, "Pick the main card");
+    syncAccForm();
   });
 
   // The add form stays closed until "+ Add an account" is tapped. Cancel or a saved account closes it again.
@@ -7671,9 +7709,7 @@ $("expDelete").hidden = false;
       $("accForm").elements.name.focus();
     } else {
       $("accForm").reset();
-      $("accCredit").hidden = true;
-      $("accDebit").hidden = true;
-      $("accBalFields").hidden = false;
+      syncAccForm();
     }
   };
   $("accAddLink").addEventListener("click", () => setAccFormOpen(true));
@@ -7683,6 +7719,25 @@ $("expDelete").hidden = false;
     const el = $("accForm").elements;
     const name = el.name.value.trim();
     const type = el.type.value;
+    if (isAddOnForm()) {
+      const main = accountsOf().find((c) => c.id === el.mainCard.value);
+      const digits = el.last4.value.trim();
+      if (!main) return setStatus("Pick the main card.", true);
+      if (!/^\d{4}$/.test(digits)) return setStatus("Enter the add-on card's last 4 digits.", true);
+      if (accountsOf().some((c) => hasDigits(c, digits))) return setStatus("A card with these digits already exists.", true);
+      const names = { ...(main.addOnNames || {}) };
+      if (name) names[digits] = name;
+      $("accAdd").disabled = true;
+      const saved = await saveAddOns(main, [...(main.addOns || []), digits], names);
+      $("accAdd").disabled = false;
+      if (!saved) return;
+      accOpen = `${main.id}:${digits}`;
+      setAccFormOpen(false);
+      setStatus("Saved.");
+      renderAccounts();
+      renderFound();
+      return;
+    }
     if (!name) return setStatus("Enter a name.", true);
     if (accountsOf().some((a) => a.name.toLowerCase() === name.toLowerCase())) return setStatus("That account already exists.", true);
     const data = {
