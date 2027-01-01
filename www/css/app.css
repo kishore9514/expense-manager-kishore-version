@@ -2168,3 +2168,19 @@ input[type="date"], input[type="month"], input[type="time"] { width: auto; max-w
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- Selection lists: a rounded drop-down in place of the Android system dialog ----
+   Uses the customizable select. A phone whose WebView is too old keeps the system list. */
+@supports (appearance: base-select) {
+  select, select::picker(select) { appearance: base-select; }
+  select { display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; line-height: 1.4; text-align: left; white-space: nowrap; overflow: hidden; }
+  select::picker-icon { content: ""; flex: none; width: 7px; height: 7px; margin: 0 3px 3px auto; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform 0.14s var(--ease); }
+  select:open { border-color: var(--accent); box-shadow: 0 0 0 2.5px var(--accent-soft); }
+  select:open::picker-icon { transform: rotate(225deg); margin-bottom: -3px; }
+  select::picker(select) { min-width: max(anchor-size(width), 210px); max-width: calc(100vw - 24px); max-height: min(320px, 50vh); overflow-y: auto; margin: 4px 0; padding: 6px; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--card-elev); color: var(--fg); box-shadow: var(--shadow-lg); }
+  select option { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 8px 12px; border-radius: var(--radius-sm); color: var(--fg); font-size: 14px; white-space: normal; outline: none; }
+  select option::checkmark { order: 1; margin-left: auto; color: var(--accent); }
+  select option:checked { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  select option:active, select option:focus-visible { background: var(--accent-soft); }
+  select optgroup { color: var(--muted); }
+}

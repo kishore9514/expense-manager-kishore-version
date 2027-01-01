@@ -2121,6 +2121,10 @@ window.startExpenseApp = async () => {
     // ---- Hardware back button ----
   // Closes the topmost open panel. Returns false when nothing is open, so the app can leave as usual.
   window.handleBack = () => {
+    // An open drop-down closes first. Changing its appearance and back is what closes it.
+    let drop = null;
+    try { drop = document.querySelector("select:open"); } catch (e) { /* this phone shows the system list */ }
+    if (drop) { drop.style.appearance = "auto"; void drop.offsetHeight; drop.style.appearance = ""; return true; }
     if (!$("v-ledger").hidden) { closeLedger(); return true; }
     if (!$("v-rule").hidden) { closeRule(); return true; }
     if (window.lightboxOpen && window.lightboxOpen()) {
