@@ -2220,13 +2220,14 @@ input[type="date"], input[type="month"], input[type="time"] { width: auto; max-w
    Keep the popup aligned to this control instead of allowing a narrow,
    ellipsized selector to anchor an oversized picker. */
 #v-month .monthbar > label:has(#mSel) {
+  width: fit-content;
   max-width: 100%;
 }
 #v-month #mSel {
-  width: min(270px, calc(100vw - 105px));
+  width: min(190px, calc(100vw - 145px));
   max-width: none;
-  flex: 0 1 270px;
-  text-overflow: clip;
+  flex: 0 1 190px;
+  text-overflow: ellipsis;
 }
 
 /* Custom rounded autocomplete dropdown (Merchant suggestions, matching base-select style) */
