@@ -4086,6 +4086,96 @@ $("expDelete").hidden = false;
   // Wording that means money moved. A message with this but no rule is kept as "unknown" so it can be reviewed.
   const MONEY_WORDS = /spent|deposited|credited|debited|deducted|withdrawn|\bsent\b|\bINR\b|\bRs\.?\s*\d/i;
 
+  // ---- General bank alert reader: used only when no rule matches, so a new bank needs no rule ----
+  const GEN_BANKS = [
+    [/hdfc/i, 'HDFC Bank'], [/sbi\s?card/i, 'SBI Card'], [/\bsbi\b|state bank of india|@(?:alerts\.)?sbi\./i, 'SBI'], [/icici/i, 'ICICI Bank'],
+    [/axis\s?bank|axisbank|@axis/i, 'Axis Bank'], [/kotak/i, 'Kotak Bank'], [/federal\s?bank|federalbank|federal\.bank|fedmail/i, 'Federal Bank'],
+    [/idfc/i, 'IDFC FIRST Bank'], [/yes\s?bank|yesbank/i, 'Yes Bank'], [/indusind/i, 'IndusInd Bank'], [/canara/i, 'Canara Bank'],
+    [/punjab national|\bpnb\b/i, 'PNB'], [/bank of baroda|bankofbaroda|\bbob\b/i, 'Bank of Baroda'], [/\brbl\b|rblbank/i, 'RBL Bank'],
+    [/au\s?small|aubank/i, 'AU Bank'], [/idbi/i, 'IDBI Bank'], [/union\s?bank/i, 'Union Bank'], [/indian overseas|\biob\b/i, 'IOB'],
+    [/indian\s?bank/i, 'Indian Bank'], [/bandhan/i, 'Bandhan Bank'], [/standard\s?chartered|@sc\.com/i, 'Standard Chartered'],
+    [/hsbc/i, 'HSBC'], [/citi\s?bank|@citi/i, 'Citibank'], [/american express|americanexpress|\bamex\b/i, 'American Express'],
+    [/onecard|getonecard/i, 'OneCard'], [/city union|cityunionbank/i, 'City Union Bank'], [/karur vysya|\bkvb\b/i, 'KVB'],
+  ];
+  // Not a payment that has happened: codes, failures, reminders, requests and card bill receipts.
+  const GEN_SKIP = /\b(?:OTP|one[- ]time password) (?:is|for)\b|\bis (?:your|the) (?:OTP|one[- ]time)|\bdeclined\b|\bunsuccessful\b|transaction (?:has |was )?failed|\bfailed (?:due|transaction)|will be (?:auto[- ]?)?(?:debited|deducted|charged)|has requested|payment (?:of [^.]{0,40})?(?:is )?due\b|due date|pre-?approved|apply now|payment[^.]{0,80}received (?:on|towards|for|against) (?:your )?[^.]{0,30}credit card|received (?:a |your )?payment[^.]{0,80}credit card/i;
+  const GEN_DEBIT = /\b(?:spent|debited|deducted|withdrawn|sent|paid|purchase of|used for|transaction of|txn of|payment successful)\b/i;
+  const GEN_CREDIT = /\b(?:credited|deposited|received|refunded|reversed|credit(?= with\b| alert))\b/i;
+  const GEN_MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+
+  function genBank(text) {
+    const hit = GEN_BANKS.find((b) => b[0].test(String(text || '')));
+    return hit ? hit[1] : '';
+  }
+
+  // The first date written in the alert, as yyyy-mm-dd, or ''.
+  function genDate(text) {
+    const iso = (y, m, d) => {
+      const yy = String(y).length === 2 ? '20' + y : String(y);
+      return Number(m) >= 1 && Number(m) <= 12 && Number(d) >= 1 && Number(d) <= 31 ? yy + '-' + String(m).padStart(2, '0') + '-' + String(d).padStart(2, '0') : '';
+    };
+    const m = String(text).match(/(?<!\d)(?:(\d{4})-(\d{2})-(\d{2})|(\d{1,2})[\/-](\d{1,2})[\/-](\d{4}|\d{2})|(\d{1,2})[\s-]?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*,?[\s-]?(\d{4}|\d{2})|(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s(\d{1,2}),?\s(\d{4}))(?!\d)/i);
+    if (!m) return '';
+    if (m[1]) return iso(m[1], m[2], m[3]);
+    if (m[4]) return iso(m[6], m[5], m[4]);
+    if (m[7]) return iso(m[9], GEN_MONTHS[m[8].toLowerCase()], m[7]);
+    return iso(m[12], GEN_MONTHS[m[10].toLowerCase()], m[11]);
+  }
+
+  function genMerchant(text, credit) {
+    const end = '(?=\\s+on\\s+(?:\\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|\\s+dated\\b|\\s+via\\b|\\s+with\\b|\\s+using\\b|\\s+UMRN\\b|\\s+ref(?:erence)?\\b|\\s*\\(|\\.\\s|\\.$|;|,\\s|$)';
+    const starts = credit ? ['\\bInfo:', '\\bSender:', '\\bfrom\\b', '\\bby\\b'] : ['\\bInfo:', '\\bat\\b', '\\btowards\\b', '\\bto\\b', '\\bInfo\\b'];
+    for (const s of starts) {
+      const re = new RegExp(s + '\\s*(?:VPA\\s+)?(.{2,60}?)' + end, 'ig');
+      let m;
+      while ((m = re.exec(text))) {
+        const name = m[1].replace(/\s+\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}.*$/, '').replace(/^[.\s*-]+|[\s.*_-]+$/g, '');
+        if (name.length > 1 && !/^(?:\d{1,2}:\d|rs\b|inr\b|your\b|the\b|a\/c|account\b|block|report|know|avoid|check|view|our\b|us\b|this\b|any\b|\d+$)/i.test(name) && !/credit card|\bbank (?:a\/c|account|card)/i.test(name)) return name;
+      }
+    }
+    return '';
+  }
+
+  // Returns an alert, or null when the text is not clearly a payment. fallbackDate is the day the message arrived.
+  function parseGenericAlert(rawText, sender, fallbackDate) {
+    const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!text || GEN_SKIP.test(text)) return null;
+
+    const d = GEN_DEBIT.exec(text);
+    const c = GEN_CREDIT.exec(text);
+    if (!d && !c) return null;
+    // The word that comes first says which way the money moved.
+    const credit = !d || (!!c && c.index < d.index);
+    const verbAt = credit ? c.index : d.index;
+
+    // Amounts that are a balance or a limit are not the payment.
+    const re = /(?:\bINR|\bRs\b\.?|₹)\s*([\d,]+(?:\.\d{1,2})?)/gi;
+    let m, best = null;
+    while ((m = re.exec(text))) {
+      const before = text.slice(Math.max(0, m.index - 45), m.index);
+      if (/(?:\bbal(?:ance)?\b|limit|outstanding|\bdue\b|cashback|up ?to)(?:[^.]|\.(?!\s))*$/i.test(before) && !GEN_DEBIT.test(before.slice(-14)) && !GEN_CREDIT.test(before.slice(-14))) continue;
+      const gap = Math.abs(m.index - verbAt);
+      const amount = Number(m[1].replace(/,/g, ''));
+      if (amount > 0 && gap <= 160 && (!best || gap < best.gap)) best = { gap: gap, amount: amount };
+    }
+    if (!best) return null;
+
+    const l4 = text.match(/(?:[xX]{2,}|\*+|\bx(?=\d))[\sxX*-]*(\d{4})\b/) ||
+      text.match(/\bending(?:\s+(?:with|in))?\s*:?\s*[xX*]*\s*(\d{4})\b/i) ||
+      text.match(/\b(?:card|a\/c|account|acct)(?:\s*(?:no\.?|number))?\s*[:.]?\s*[xX*]*(\d{4})\b(?![-\/])/i);
+    const last4 = l4 ? l4[1] : '';
+    const bank = genBank(sender) || genBank(text);
+    const date = genDate(text) || fallbackDate || '';
+    if (!date) return null;
+
+    const isCredit = /credit card|available (?:credit )?limit/i.test(text) && !/debit card/i.test(text);
+    const ref = text.match(/\b(?:UPI(?: transaction)? ref(?:erence)?|ref(?:erence)?|RRN|UTR)\s*(?:no\.?|number|id)?\s*(?:is\s*)?[:.#-]?\s*(\d{8,})/i);
+    return {
+      kind: credit ? 'credit' : 'debit', bank: bank, account: isCredit ? 'credit' : 'bank', amount: best.amount, last4: last4,
+      merchant: genMerchant(text, credit), date: date, ref: ref ? ref[1] : null, guessed: true,
+    };
+  }
+
   // fallbackDate: yyyy-mm-dd from the SMS arrival time, used when the text has no date.
   function parseSms(body, fallbackDate) {
     const text = String(body || "").replace(/\s+/g, " ").trim();
@@ -4109,6 +4199,9 @@ $("expDelete").hidden = false;
     if (/OTP|one.?time password/i.test(text)) return { kind: "skip", reason: "OTP", raw: text };
     if (/Avail(?:able)?\s+Bal|A\/C Bal|balance/i.test(text)) return { kind: "unknown", balance: true, raw: text };
     if (NOT_A_TRANSACTION.test(text)) return { kind: "skip", reason: "balance or notice", raw: text };
+    // No rule reads it: try the general reader. It must name a bank or card digits, so adverts are left alone.
+    const gen = parseGenericAlert(text, "", fallbackDate);
+    if (gen && (gen.bank || gen.last4)) return { ...gen, bank: gen.bank || null, last4: gen.last4 || null, merchant: gen.merchant || null, payee: null, way: null, raw: text };
     if (MONEY_WORDS.test(text)) return { kind: "unknown", raw: text };
     return null;
   }
@@ -4294,7 +4387,7 @@ $("expDelete").hidden = false;
         main.append(tag);
       }
       let matchedAcc = null;
-      try { matchedAcc = smsMatchAccount(item.last4, item.bank); } catch (e) { matchedAcc = null; }
+      try { matchedAcc = smsMatchAccount(item.last4, item.bank, item.account); } catch (e) { matchedAcc = null; }
       let chip = null;
       try { chip = bankChipFor(matchedAcc, item.bank); } catch (e) { chip = null; }
       const editAlert = () => smsMark(item);
@@ -4467,7 +4560,7 @@ $("expDelete").hidden = false;
   };
   const smsMark = (item) => {
     const isIn = item.kind === "credit";
-    const acc = smsMatchAccount(item.last4, item.bank);
+    const acc = smsMatchAccount(item.last4, item.bank, item.account);
     $("v-sms").hidden = true;
     settingsEl.hidden = true;
     settingsParent = false;
@@ -4485,7 +4578,7 @@ $("expDelete").hidden = false;
     el.amount.value = item.amount;
     setWhen(item.date, smsTimeOf(item) || "00:00");
     el.merchant.value = item.merchant || item.payee || "";
-    el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""}${acc && (acc.addOns || []).includes(item.last4) ? ", add-on card" : ""})`;
+    el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""}${acc && (acc.addOns || []).includes(item.last4) ? ", add-on card" : ""})${item.guessed ? " - read without a rule, check the details" : ""}`;
     el.txnId.value = item.ref || "";
     showTxn(true);
     showNote(!!el.note.value.trim());
@@ -4593,8 +4686,15 @@ $("expDelete").hidden = false;
   };
   // A card answers to its own last 4 digits and to those of its add-on cards.
   const hasDigits = (a, last4) => a.last4 === last4 || (a.addOns || []).includes(last4);
-  const smsMatchAccount = (last4, bank) => {
-    if (!last4) return null;
+  const smsMatchAccount = (last4, bank, type) => {
+    if (!last4) {
+      // Some alerts name no card or account number: use it only when the bank has exactly one of that kind.
+      const word = String(bank || "").toLowerCase().split(/\s+/)[0];
+      if (!word) return null;
+      const named = accountsOf().filter((a) => !a.closed && String(a.name || "").toLowerCase().includes(word));
+      const kind = named.filter((a) => (type === "credit" ? a.type === "credit" : a.type !== "credit"));
+      return kind.length === 1 ? kind[0] : null;
+    }
     const same = accountsOf().filter((a) => hasDigits(a, last4));
     if (!same.length) return null;
     const words = String(bank || "").toLowerCase().split(/\s+/).filter((w) => w.length > 1 && !["card", "bank", "the"].includes(w));
@@ -4633,7 +4733,7 @@ $("expDelete").hidden = false;
     const shown = db.gmailAlerts()
       .filter((a) => a.status === "pending" && !dismissed.has(a.id))
       .sort((x, y) => (Date.parse(x.msgDate) || 0) - (Date.parse(y.msgDate) || 0));
-    return shown.map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", amount: a.amount, bank: a.bank, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
+    return shown.map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", amount: a.amount, bank: a.bank, account: a.account, guessed: !!a.guessed, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
   };
   // The same payment in SMS and in Gmail is shown once: the SMS row, with both badges.
   const dayGapOf = (a, b) => Math.abs(Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 86400000;
