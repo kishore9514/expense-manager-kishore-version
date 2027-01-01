@@ -57,6 +57,7 @@ function makeDb(report) {
   let lastError = "";
   let lastSync = 0;
   let flushing = false;
+  let changes = 0; // counts changes made on this phone, to spot a download that started before one
   let reported = false;
 
   // Storage can be blocked in some browser views. Then the page still works, but nothing is kept after a reload.
@@ -218,8 +219,11 @@ function makeDb(report) {
       let fullDone = false;
       try { fullDone = localStorage.getItem(FULL_KEY) === "1"; } catch (e) { fullDone = true; }
       const since = fullDone ? (cache.gmailSyncAt || 0) : 0;
+      const before = changes;
       const all = await call("api_getAll", since || undefined);
       if (outbox.length) return;
+      // A change was made and sent while this copy was downloading, so the copy may not have it. Read again.
+      if (changes !== before) { setTimeout(refresh, 1000); return; }
       if (since && Array.isArray(all.gmailAlerts)) {
         const byId = new Map((cache.gmailAlerts || []).map((a) => [String(a.id), a]));
         all.gmailAlerts.forEach((a) => byId.set(String(a.id), a));
@@ -242,6 +246,7 @@ function makeDb(report) {
   };
 
   const enqueue = (fn, args) => {
+    changes += 1;
     outbox.push({ fn, args });
     saveOutbox();
     say();
