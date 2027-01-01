@@ -2917,7 +2917,7 @@ window.startExpenseApp = async () => {
     msg.className = "note";
     msg.id = "owedTidyMsg";
     const check = button("Check merge", "ghost");
-    const apply = button("Apply merge", "");
+    const apply = button("Apply merge", "primary");
     apply.hidden = true;
     check.addEventListener("click", () => {
       const plan = owedMergePlan();
@@ -4953,7 +4953,7 @@ $("expDelete").hidden = false;
     main.append(nm, meta);
     // A credit card can also be an add-on of a card already added. Its alerts then count on that card.
     const mains = s.type === "credit" ? accountsOf().filter((a) => a.type === "credit") : [];
-    const add = button(mains.length ? "Add as main card" : "Add", "");
+    const add = button(mains.length ? "Add as main card" : "Add", "primary");
     add.addEventListener("click", () => addFoundCard(s));
     const later = button("Not now", "ghost");
     later.addEventListener("click", () => {
@@ -4966,6 +4966,7 @@ $("expDelete").hidden = false;
     pick.append(new Option("Add-on of…", ""));
     mains.forEach((a) => pick.append(new Option(a.name, a.id)));
     pick.addEventListener("change", () => addAddOn(pick.value, s.last4));
+    [add, pick, later].forEach((el) => { el.style.minHeight = "40px"; });
     li.style.flexWrap = "wrap";
     main.style.flexBasis = "100%";
     li.append(main, add, pick, later);
