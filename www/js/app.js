@@ -4421,8 +4421,11 @@ $("expDelete").hidden = false;
   let smsMarkKey = null;
   let smsMarkAcc = null;
   let smsMarkGmailId = null;
+  let smsMarkItem = null;
   const smsMarkDone = () => {
     if (!smsMarkKey) return;
+    if (smsMarkItem && smsMarkItem.key === smsMarkKey) noteSavedAlert(smsMarkItem);
+    smsMarkItem = null;
     smsDone(smsMarkKey);
     // A matched card also carries its Gmail alert; saving the entry must close that one too.
     if (smsMarkGmailId) gmailSetStatus(smsMarkGmailId, "saved");
@@ -4583,6 +4586,7 @@ $("expDelete").hidden = false;
     showTxn(true);
     showNote(!!el.note.value.trim());
     smsMarkKey = item.key;
+    smsMarkItem = item;
     smsMarkGmailId = item.gmailId || null;
     smsMarkAcc = acc ? acc.id : null;
     fillFromMerchant({ keepAcc: true });
@@ -4744,6 +4748,49 @@ $("expDelete").hidden = false;
     if (s.ref && g.ref) return String(s.ref) === String(g.ref);
     return !s.last4 || !g.last4 || String(s.last4) === String(g.last4);
   };
+  // Alerts saved from this phone. Each one keeps its entry, so that entry cannot also hide a second, real payment.
+  const ALERT_SAVED_KEY = "expenses.alerts.saved.v1";
+  const savedAlerts = () => { try { return JSON.parse(localStorage.getItem(ALERT_SAVED_KEY) || "[]"); } catch (e) { return []; } };
+  const noteSavedAlert = (item) => {
+    const rec = { kind: item.kind || "debit", amount: item.amount, date: item.date, ref: item.ref || null, last4: item.last4 || null, merchant: item.merchant || item.payee || null, sms: !String(item.key).startsWith("g:"), gmail: !!(item.gmailId || String(item.key).startsWith("g:")) };
+    try { localStorage.setItem(ALERT_SAVED_KEY, JSON.stringify([...savedAlerts(), rec].slice(-300))); } catch (e) { /* the sheet sync still closes it */ }
+  };
+  const plainName = (v) => String(v || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  // Is this saved entry the payment the alert is about?
+  const entryFits = (e, a) => {
+    if (a.ref && e.txnId && String(e.txnId) === String(a.ref)) return true;
+    if (e.status !== "paid" || !e.date || !a.date || dayGapOf(e.date, a.date) > 1) return false;
+    if (Number(e.amount) !== Number(a.amount) && Number(e.billTotal) !== Number(a.amount)) return false;
+    const isIn = a.kind === "credit";
+    if (e.direction === "transfer" ? isIn : (e.direction === "credit") !== isIn) return false;
+    const accId = e.direction === "transfer" ? e.fromId : (e.accId || e.receivedIn);
+    const acc = accId ? accountsOf().find((x) => x.id === accId) : null;
+    if (acc && acc.last4 && a.last4 && !hasDigits(acc, a.last4)) return false;
+    const x = plainName(a.merchant || a.payee), y = plainName(e.merchant || e.name);
+    const sameName = !!x && !!y && (x.includes(y) || y.includes(x));
+    const sameAccount = !!(acc && a.last4 && hasDigits(acc, a.last4));
+    // Without a matching name or account, only an exact date on a transfer or income is enough.
+    return sameName || ((sameAccount || e.direction === "transfer" || isIn) && e.date === a.date);
+  };
+  // Drops alerts whose payment is already saved as an entry, whichever way it was entered.
+  const withoutSaved = (list) => {
+    const free = state.expenses.slice();
+    const claim = (a) => {
+      let i = free.findIndex((e) => e.date === a.date && entryFits(e, a));
+      if (i < 0) i = free.findIndex((e) => entryFits(e, a));
+      if (i >= 0) free.splice(i, 1);
+      return i >= 0;
+    };
+    const done = savedAlerts();
+    done.forEach(claim);
+    return list.filter((a) => {
+      // The other copy (email or SMS) of an alert already saved, arriving later.
+      const source = String(a.key).startsWith("g:") ? "gmail" : "sms";
+      const twin = done.find((d) => !d[source] && sameTxn(d, a));
+      if (twin) { twin[source] = true; return false; }
+      return !claim(a);
+    });
+  };
   const allAlerts = () => {
     const gm = gmailAlerts();
     const used = new Set();
@@ -4766,7 +4813,7 @@ $("expDelete").hidden = false;
         gmailId: g.key.slice(2),
       };
     });
-    return [...sms, ...gm.filter((g) => !used.has(g.key))];
+    return withoutSaved([...sms, ...gm.filter((g) => !used.has(g.key))]);
   };
   // Called after each sheet refresh, so Gmail alerts appear once the data arrives.
   window.__redrawAlerts = () => { if (window.__applyEntrySource) window.__applyEntrySource(); smsRender(allAlerts()); };
@@ -9582,6 +9629,7 @@ $("expDelete").hidden = false;
       state.expenses = snap.docs.filter((d) => d.exists).map((d) => ({ id: d.id, ...d.data() }));
       maybeReady();
       renderAll();
+      if (window.__redrawAlerts) window.__redrawAlerts();
       publishReminders();
     },
     (e) => subErr(e, "Expenses")
