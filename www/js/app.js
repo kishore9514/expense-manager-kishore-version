@@ -3799,8 +3799,11 @@ $("expDelete").hidden = false;
   const byWhen = (a, b) => (b.date || "").localeCompare(a.date || "") || (b.time || "").localeCompare(a.time || "") || (b.createdAt || 0) - (a.createdAt || 0);
   const renderMonth = (force = false) => {
     const all = monthExpenses(selMonth);
+    const paidRecurring = new Set(all
+      .filter((x) => x.status === "paid" && x.recurringId)
+      .map((x) => x.recurringId));
     const due = all
-      .filter((x) => x.status === "due")
+      .filter((x) => x.status === "due" && (!x.recurringId || !paidRecurring.has(x.recurringId)))
       .sort((a, b) => (a.dueDay || 0) - (b.dueDay || 0) || (a.name || "").localeCompare(b.name || ""));
     const paid = all
       .filter((x) => x.status === "paid")
@@ -9138,32 +9141,8 @@ $("expDelete").hidden = false;
       : `${what} stopped updating. Reload the page.`, true);
   };
 
-  // A bill can end up with a paid record and a due copy for the same month. The due copy is removed; paid records are never removed.
-  const dedupeDue = async () => {
-    const groups = new Map();
-    state.expenses.forEach((x) => {
-      if (!x.recurringId || !x.month) return;
-      const key = `${x.month}|${x.recurringId}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(x);
-    });
-    const extra = [];
-    groups.forEach((list) => {
-      if (!list.some((x) => x.status === "paid")) return;
-      list.filter((x) => x.status === "due").forEach((x) => extra.push(x));
-    });
-    if (!extra.length) return;
-    const gone = new Set();
-    for (const x of extra) {
-      const ok = await write(() => expCol.doc(x.id).delete(), "Could not remove a duplicate recurring entry.");
-      if (ok !== null) gone.add(x.id);
-    }
-    if (gone.size) {
-      state.expenses = state.expenses.filter((y) => !gone.has(y.id));
-      renderAll();
-      setStatus(`Removed ${gone.size} duplicate recurring entr${gone.size === 1 ? "y" : "ies"} that were already paid.`);
-    }
-  };
+  // Duplicate due copies are handled non-destructively in renderMonth().
+  // Never delete an expense automatically during startup: preserve the audit trail.
 
   // Loan categories added once per install: Loan EMI and Part payment under "Loans and EMI" (expenses),
   // and "Loan received" under credit kinds (income). Runs after everything has loaded, so it can see the parent.
@@ -9216,7 +9195,7 @@ $("expDelete").hidden = false;
     clearTimeout(slowTimer);
     setStatus("");
     ensureLoanSetup();
-    migrateBudgets().then(() => dedupeDue()).then(() => ensureDue(thisMonth)).then(() => ensureDue(selMonth));
+    migrateBudgets().then(() => ensureDue(thisMonth)).then(() => ensureDue(selMonth));
   };
 
   // Seeds the starting categories once. The settings record stops it running again.
