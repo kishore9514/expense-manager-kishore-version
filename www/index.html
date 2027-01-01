@@ -718,9 +718,7 @@
       </div>
       <p class="note" id="ruleResult"></p>
       <label class="set-row"><span>Money</span><select id="ruleKind"><option value="debit">Money out</option><option value="credit">Money in</option><option value="balance">Bank balance</option></select></label>
-      <label class="set-row"><span>Bank or card name</span><input id="ruleBank" type="text" list="ruleBankList" placeholder="e.g. SBI Card" autocomplete="off"></label>
-      <datalist id="ruleBankList"></datalist>
-      <p class="note" id="ruleBankNote"></p>
+      <label class="set-row"><span>Bank or card name</span><select id="ruleBank"><option value="">Select bank or card</option></select></label>
       <label class="set-row"><span>Account type</span><select id="ruleAccount"><option value="bank">Bank account</option><option value="credit">Credit card</option></select></label>
       <label class="set-row" id="ruleSenderRow"><span>Sender email</span><input id="ruleSender" type="text" autocomplete="off"></label>
       <div class="acts"><button type="button" class="ghost" id="ruleCancel">Cancel</button><button type="button" class="primary" id="ruleSave">Save rule</button></div>
