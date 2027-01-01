@@ -4765,13 +4765,10 @@ $("expDelete").hidden = false;
     if (e.direction === "transfer" ? isIn : (e.direction === "credit") !== isIn) return false;
     const accId = e.direction === "transfer" ? e.fromId : (e.accId || e.receivedIn);
     const acc = accId ? accountsOf().find((x) => x.id === accId) : null;
+    if (acc && acc.last4 && a.last4 && !hasDigits(acc, a.last4)) return false;
     const x = plainName(a.merchant || a.payee), y = plainName(e.merchant || e.name);
     const sameName = !!x && !!y && (x.includes(y) || y.includes(x));
     const sameAccount = !!(acc && a.last4 && hasDigits(acc, a.last4));
-    // An entry made from the alert keeps its digits in the note, even if "Paid from" was then set to something else.
-    if (a.last4 && String(e.note || "").includes(a.last4) && e.date === a.date) return true;
-    // A different card or account is a different payment, unless the merchant and the day are the same.
-    if (acc && acc.last4 && a.last4 && !sameAccount) return sameName && e.date === a.date;
     // Without a matching name or account, only an exact date on a transfer or income is enough.
     return sameName || ((sameAccount || e.direction === "transfer" || isIn) && e.date === a.date);
   };
