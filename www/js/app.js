@@ -4418,7 +4418,7 @@ $("expDelete").hidden = false;
     el.amount.value = item.amount;
     setWhen(item.date, smsTimeOf(item) || "00:00");
     el.merchant.value = item.merchant || item.payee || "";
-    el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""})`;
+    el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""}${acc && (acc.addOns || []).includes(item.last4) ? ", add-on card" : ""})`;
     el.txnId.value = item.ref || "";
     showTxn(true);
     showNote(!!el.note.value.trim());
@@ -4518,9 +4518,11 @@ $("expDelete").hidden = false;
     const url = acc ? bankImgs()[acc.id] : null;
     return markEl(markCfg(acc, bankName), url || null);
   };
+  // A card answers to its own last 4 digits and to those of its add-on cards.
+  const hasDigits = (a, last4) => a.last4 === last4 || (a.addOns || []).includes(last4);
   const smsMatchAccount = (last4, bank) => {
     if (!last4) return null;
-    const same = accountsOf().filter((a) => a.last4 && a.last4 === last4);
+    const same = accountsOf().filter((a) => hasDigits(a, last4));
     if (!same.length) return null;
     const words = String(bank || "").toLowerCase().split(/\s+/).filter((w) => w.length > 1 && !["card", "bank", "the"].includes(w));
     if (!words.length) return same.length === 1 ? same[0] : null;
@@ -4932,7 +4934,7 @@ $("expDelete").hidden = false;
     const have = accountsOf();
     const dismissed = smsDismissed();
     return Object.entries(smsSources())
-      .filter(([key, s]) => !have.some((a) => a.last4 === s.last4) && !dismissed.includes(key))
+      .filter(([key, s]) => !have.some((a) => hasDigits(a, s.last4)) && !dismissed.includes(key))
       .map(([key, s]) => ({ ...s, key }))
       .sort((a, b) => b.keys.length - a.keys.length);
   };
@@ -4949,14 +4951,24 @@ $("expDelete").hidden = false;
     meta.className = "meta";
     meta.textContent = `${typeWords[s.type] || "account"} · seen in ${s.keys.length} alert${s.keys.length === 1 ? "" : "s"}`;
     main.append(nm, meta);
-    const add = button("Add", "");
+    // A credit card can also be an add-on of a card already added. Its alerts then count on that card.
+    const mains = s.type === "credit" ? accountsOf().filter((a) => a.type === "credit") : [];
+    const add = button(mains.length ? "Add as main card" : "Add", "");
     add.addEventListener("click", () => addFoundCard(s));
     const later = button("Not now", "ghost");
     later.addEventListener("click", () => {
       try { localStorage.setItem(SMS_NOT_KEY, JSON.stringify([...smsDismissed(), s.key])); } catch (e) { /* ignore */ }
       renderFound();
     });
-    li.append(main, add, later);
+    if (!mains.length) { li.append(main, add, later); return li; }
+    const pick = document.createElement("select");
+    pick.setAttribute("aria-label", `Add ${s.bank} ${s.last4} as an add-on card`);
+    pick.append(new Option("Add-on of…", ""));
+    mains.forEach((a) => pick.append(new Option(a.name, a.id)));
+    pick.addEventListener("change", () => addAddOn(pick.value, s.last4));
+    li.style.flexWrap = "wrap";
+    main.style.flexBasis = "100%";
+    li.append(main, add, pick, later);
     return li;
   };
   const renderFound = () => {
@@ -4969,6 +4981,18 @@ $("expDelete").hidden = false;
     });
     $("cardFoundBox").hidden = !items.length;
     $("smsFoundCard").hidden = !items.length;
+  };
+  const addAddOn = async (id, last4) => {
+    const a = accountsOf().find((x) => x.id === id);
+    if (!a) return;
+    const addOns = [...new Set([...(a.addOns || []), last4])];
+    const ok = await write(() => payCol.doc(a.id).update({ addOns }), "Could not save the add-on card.");
+    if (ok === null) return;
+    a.addOns = addOns;
+    setStatus(`••${last4} added as an add-on of ${a.name}.`);
+    renderFound();
+    smsRender(allAlerts());
+    renderAll();
   };
   // Opens the Accounts form with the bank, last 4 digits and type filled in. Saving it removes the suggestion.
   const addFoundCard = (s) => {
@@ -7237,6 +7261,16 @@ $("expDelete").hidden = false;
     last4I.placeholder = "e.g. 5678";
     last4I.value = a.last4 || "";
     nameRow.append(lab("Last 4 (optional)", last4I));
+    let addOnI = null;
+    if (a.type === "credit") {
+      addOnI = document.createElement("input");
+      addOnI.type = "text";
+      addOnI.inputMode = "numeric";
+      addOnI.autocomplete = "off";
+      addOnI.placeholder = "e.g. 1234, 5678";
+      addOnI.value = (a.addOns || []).join(", ");
+      form.append(field("Add-on cards: last 4 digits (optional)", addOnI));
+    }
     const markUI = bankMarkSection(a);
     form.append(markUI.el);
     let balI = null;
@@ -7334,6 +7368,11 @@ $("expDelete").hidden = false;
       const last4 = last4I.value.trim();
       if (last4 && !/^\d{4}$/.test(last4)) return setStatus("Enter exactly 4 digits, or leave it empty.", true);
       data.last4 = last4 || null;
+      if (addOnI) {
+        const addOns = addOnI.value.split(/[\s,]+/).filter(Boolean);
+        if (addOns.some((d) => !/^\d{4}$/.test(d))) return setStatus("Each add-on card needs exactly 4 digits.", true);
+        data.addOns = [...new Set(addOns)];
+      }
       if (balI) {
         data.openingBalance = Number(balI.value || 0);
         data.asOf = asI.value || localDate();
