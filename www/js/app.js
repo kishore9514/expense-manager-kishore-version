@@ -8353,15 +8353,11 @@ $("expDelete").hidden = false;
     return card;
   };
 
-  const moveAccount = async (id, delta) => {
-    const ordered = accountsOf();
-    const from = ordered.findIndex((a) => a.id === id);
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= ordered.length) return;
-    const [moved] = ordered.splice(from, 1);
-    ordered.splice(to, 0, moved);
+  const saveAccountOrder = async () => {
+    const ordered = [...$("accList").querySelectorAll(".acc-group")].map((group) =>
+      accountsOf().find((a) => a.id === group.dataset.accountId)
+    ).filter(Boolean);
     ordered.forEach((a, index) => { a.order = (index + 1) * 100; });
-    renderAccounts();
     const results = await Promise.all(ordered.map((a) =>
       write(() => payCol.doc(a.id).update({ order: a.order }), "Could not save the account order.")
     ));
@@ -8374,6 +8370,9 @@ $("expDelete").hidden = false;
     const accs = accountsOf();
     $("accEmpty").hidden = accs.length > 0;
     accs.forEach((a) => {
+      const group = document.createElement("div");
+      group.className = "acc-group";
+      group.dataset.accountId = a.id;
       const card = document.createElement("div");
       card.className = "acc";
 
@@ -8392,6 +8391,39 @@ $("expDelete").hidden = false;
       const kind = document.createElement("span");
       kind.className = "tag";
       kind.textContent = ACC_TYPE_NAME[a.type] || a.type;
+      if (accReorderMode) {
+        const handle = document.createElement("span");
+        handle.className = "acc-drag-handle";
+        handle.textContent = "⠿";
+        handle.setAttribute("role", "button");
+        handle.setAttribute("aria-label", "Drag to reorder " + a.name);
+        handle.title = "Drag to reorder";
+        handle.addEventListener("pointerdown", (ev) => {
+          if (ev.button !== 0) return;
+          ev.preventDefault();
+          const startGroup = group;
+          handle.setPointerCapture(ev.pointerId);
+          startGroup.classList.add("is-dragging");
+        });
+        handle.addEventListener("pointermove", (ev) => {
+          if (!handle.hasPointerCapture(ev.pointerId) || !group.classList.contains("is-dragging")) return;
+          const target = document.elementFromPoint(ev.clientX, ev.clientY);
+          const targetGroup = target && target.closest("#accList .acc-group");
+          if (!targetGroup || targetGroup === group) return;
+          const rect = targetGroup.getBoundingClientRect();
+          const insertAfter = ev.clientY > rect.top + rect.height / 2;
+          targetGroup.parentNode.insertBefore(group, insertAfter ? targetGroup.nextSibling : targetGroup);
+        });
+        const finishDrag = async (ev) => {
+          if (!handle.hasPointerCapture(ev.pointerId)) return;
+          handle.releasePointerCapture(ev.pointerId);
+          group.classList.remove("is-dragging");
+          await saveAccountOrder();
+        };
+        handle.addEventListener("pointerup", finishDrag);
+        handle.addEventListener("pointercancel", finishDrag);
+        head.append(handle);
+      }
       head.append(left, kind);
       head.addEventListener("click", () => {
         if (accReorderMode) return;
@@ -8400,22 +8432,6 @@ $("expDelete").hidden = false;
         renderAccounts();
       });
       card.append(head);
-      if (accReorderMode) {
-        const orderActions = document.createElement("div");
-        orderActions.className = "acc-order-actions";
-        const index = accs.findIndex((item) => item.id === a.id);
-        const up = button("Move up", "ghost");
-        up.setAttribute("aria-label", "Move " + a.name + " up");
-        up.disabled = index === 0;
-        up.addEventListener("click", () => moveAccount(a.id, -1));
-        const down = button("Move down", "ghost");
-        down.setAttribute("aria-label", "Move " + a.name + " down");
-        down.disabled = index === accs.length - 1;
-        down.addEventListener("click", () => moveAccount(a.id, 1));
-        orderActions.append(up, down);
-        card.append(orderActions);
-      }
-
       if (!accReorderMode && accOpen === a.id) {
         const body = document.createElement("div");
         body.className = "acc-body";
@@ -8463,8 +8479,9 @@ $("expDelete").hidden = false;
         }
         card.append(body);
       }
-      box.append(card);
-      (a.addOns || []).forEach((last4) => box.append(addOnCard(a, last4)));
+      group.append(card);
+      (a.addOns || []).forEach((last4) => group.append(addOnCard(a, last4)));
+      box.append(group);
     });
   };
 
