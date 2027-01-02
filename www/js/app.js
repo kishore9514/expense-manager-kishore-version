@@ -3742,6 +3742,7 @@ $("expDelete").hidden = false;
 
   // ---- Credit card EMI: each instalment is charged to the card by itself on its date ----
   const CE = window.CardEmi;
+  const emiDate = (e, i) => CE.addMonths(`${e.first.slice(0, 7)}-${pad(e.day || Number(e.first.slice(8, 10)))}`, i);
   const emiIndex = (r, k) => { const [y1, m1] = r.startMonth.split("-").map(Number); const [y2, m2] = k.split("-").map(Number); return (y2 - y1) * 12 + (m2 - m1); };
   const cardEmiFields = (r, k) => {
     const row = CE.schedule(r.cardEmi)[r.cardEmi.paid + emiIndex(r, k)];
@@ -3756,7 +3757,7 @@ $("expDelete").hidden = false;
       left: e.months - done,
       principalLeft: done ? rows[done - 1].close : e.principal,
       next: rows[done] ? rows[done].amount : 0,
-      nextDate: rows[done] ? CE.addMonths(e.first, done - e.paid) : null,
+      nextDate: rows[done] ? emiDate(e, done - e.paid) : null,
     };
   };
   let postingEmis = false;
@@ -3767,7 +3768,7 @@ $("expDelete").hidden = false;
       let changed = false;
       for (const r of state.recurring.filter((x) => x.cardEmi)) {
         for (let i = 0; i < r.cardEmi.months - r.cardEmi.paid; i++) {
-          const date = CE.addMonths(r.cardEmi.first, i);
+          const date = emiDate(r.cardEmi, i);
           if (date > localDate()) break;
           const k = date.slice(0, 7);
           // Dated to the start of its day, so a card outstanding typed that day already includes it.
@@ -3811,7 +3812,7 @@ $("expDelete").hidden = false;
     emiForm.reset();
     emiCat.set(null);
     fillAccSelect(emiForm.elements.card, accountsOf().filter((a) => a.type === "credit"), null, "Pick the card");
-    emiForm.elements.first.value = localDate();
+    emiForm.elements.start.value = monthKey();
     emiPreview();
   };
   const startEditEmi = (r) => {
@@ -3823,8 +3824,9 @@ $("expDelete").hidden = false;
     const e = r.cardEmi;
     el.name.value = r.name || "";
     fillAccSelect(el.card, accountsOf().filter((a) => a.type === "credit"), r.accId, "Pick the card");
-    ["principal", "rate", "months", "paid", "gst", "first"].forEach((key) => { el[key].value = e[key]; });
+    ["principal", "rate", "months", "gst"].forEach((key) => { el[key].value = e[key]; });
     el.emi.value = e.emi || "";
+    el.start.value = e.start || addMonths(e.first.slice(0, 7), -e.paid);
     emiCat.set(r.catId);
     emiPreview();
     emiForm.scrollIntoView({ block: "start" });
@@ -3836,7 +3838,7 @@ $("expDelete").hidden = false;
     state.expenses = state.expenses.filter((x) => !gone.includes(x));
     for (const x of gone) await write(() => expCol.doc(x.id).delete(), "Some instalments could not be removed.");
     for (const x of state.expenses.filter((y) => y.recurringId === r.id)) {
-      const date = CE.addMonths(r.cardEmi.first, emiIndex(r, x.month));
+      const date = emiDate(r.cardEmi, emiIndex(r, x.month));
       const { payId, accId, catId, name } = r;
       const patch = { name, catId, payId, accId, dueDay: r.dueDay, ...cardEmiFields(r, x.month) };
       // A charged instalment whose date has moved ahead of today waits for that date again.
@@ -3845,17 +3847,32 @@ $("expDelete").hidden = false;
       if (ok !== null) Object.assign(x, patch);
     }
   };
-  // Reads the form: the EMI terms, or the reason they cannot be used.
+  // The day the app began tracking this EMI. Instalments billed before it are already in the card's outstanding.
+  const emiSince = () => {
+    const old = editingEmiId ? state.recurring.find((r) => r.id === editingEmiId) : null;
+    if (!old) return localDate();
+    return old.cardEmi.since || localDate(new Date(old.createdAt || Date.now()));
+  };
+  // Reads the form: the EMI terms, or the reason they cannot be used. Dates come from the card's statement day.
   const emiTerms = () => {
     const el = emiForm.elements;
     const principal = Number(el.principal.value), rate = Number(el.rate.value || 0), months = Number(el.months.value);
-    const paid = Number(el.paid.value || 0), gst = Number(el.gst.value || 0), emi = Number(el.emi.value || 0);
+    const gst = Number(el.gst.value || 0), emi = Number(el.emi.value || 0);
+    const start = el.start.value;
+    const card = pay(el.card.value);
+    if (!card) return { error: "Pick the credit card." };
+    const day = Number(card.statementDay);
+    if (!day) return { error: "Set the statement day for this card under Accounts first." };
     if (!(principal > 0)) return { error: "Enter the EMI amount converted." };
     if (!(Number.isInteger(months) && months >= 1 && months <= 120)) return { error: "Enter the tenure in months." };
-    if (!(Number.isInteger(paid) && paid >= 0 && paid < months)) return { error: "Instalments already billed must be less than the tenure." };
     if (rate < 0 || gst < 0) return { error: "Interest and GST cannot be negative." };
-    if (!el.first.value) return { error: "Pick the date of the next instalment." };
-    const terms = { principal, rate, months, paid, gst, emi: emi || null, first: el.first.value };
+    if (!/^\d{4}-\d{2}$/.test(start)) return { error: "Pick the month of the first instalment." };
+    const since = emiSince();
+    const dateOf = (i) => CE.addMonths(`${start}-${pad(day)}`, i);
+    let paid = 0;
+    while (paid < months && dateOf(paid) < since) paid++;
+    if (paid === months) return { error: "This EMI has already ended." };
+    const terms = { principal, rate, months, paid, gst, emi: emi || null, start, since, day, first: dateOf(paid) };
     const rows = CE.schedule(terms);
     if (rows.some((x) => x.principal <= 0)) return { error: "The EMI is too small for this interest rate." };
     return { terms, rows };
@@ -3863,11 +3880,11 @@ $("expDelete").hidden = false;
   const emiPreview = () => {
     const t = emiTerms();
     const el = $("emiInfo");
-    if (t.error) { el.textContent = ""; return; }
+    if (t.error) { el.textContent = emiForm.elements.principal.value ? t.error : ""; return; }
     const { terms, rows } = t;
     const left = rows.slice(terms.paid);
     const total = left.reduce((a, x) => a + x.amount, 0);
-    el.textContent = `Next instalment ${money(left[0].amount)} · ${left.length} left · ${money(total)} still to be charged, up to ${monthLabel(CE.addMonths(terms.first, left.length - 1).slice(0, 7))}.`;
+    el.textContent = `Billed with the statement on the ${ord(terms.day)} · ${terms.paid} already billed, ${left.length} left · next ${money(left[0].amount)} on ${terms.first} · ${money(total)} still to be charged, up to ${monthLabel(addMonths(terms.first.slice(0, 7), left.length - 1))}.`;
   };
   $("emiToggle").addEventListener("click", () => setEmiOpen(emiForm.hidden));
   $("recToggle").addEventListener("click", () => setEmiOpen(false));
@@ -3887,7 +3904,7 @@ $("expDelete").hidden = false;
     const start = terms.first.slice(0, 7);
     const old = editingEmiId ? state.recurring.find((r) => r.id === editingEmiId) : null;
     const data = {
-      name, amount: rows[terms.paid].amount, dueDay: Number(terms.first.slice(8, 10)),
+      name, amount: rows[terms.paid].amount, dueDay: terms.day,
       startMonth: start, endMonth: addMonths(start, terms.months - terms.paid - 1),
       catId: catFrom(el), payId: old && old.accId === card.id ? old.payId : way ? way.id : null, accId: card.id, verId: null,
       merchant: "", note: "", cardEmi: terms, createdAt: old ? old.createdAt : Date.now(),
