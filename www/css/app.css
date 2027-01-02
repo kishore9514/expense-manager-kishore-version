@@ -2289,3 +2289,6 @@ input[type="date"], input[type="month"], input[type="time"] { width: auto; max-w
 .tag-row .tag-title { flex-basis: 100%; font-size: 12px; font-weight: 700; color: var(--muted); }
 .tag-row button { border: 1px solid var(--line); background: var(--bg); color: var(--muted); border-radius: 999px; padding: 7px 13px; font: inherit; font-size: 13px; }
 .tag-row button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+
+#refundBox:not([hidden]) { display: grid; gap: 10px; }
+#refundCatBox[hidden] { display: none; }

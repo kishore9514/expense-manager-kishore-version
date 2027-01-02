@@ -63,11 +63,15 @@ window.startExpenseApp = async () => {
   // The Paid list's eye hides amounts on this page. Declared later; guarded so an early call is safe.
   const amountsHidden = () => amountsMasked;
   const money = (n) => (amountsHidden() ? "₹ ••••" : "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 }));
-  const sum = (arr) => arr.reduce((s, x) => s + Number(x.amount || 0), 0);
-  // A credit (salary, cashback, refund) is money in. It is kept out of every spending total.
+  // A refund is money back for something bought: it counts against spending, in the month it arrives.
+  const isRefund = (x) => x.direction === "credit" && !!x.refund;
+  const spendAmt = (x) => (isRefund(x) ? -Number(x.amount || 0) : Number(x.amount || 0));
+  const moneyIn = (x) => x.direction === "credit"; // every credit adds to its account
+  const sum = (arr) => arr.reduce((s, x) => s + spendAmt(x), 0);
+  // A credit (salary, cashback) is money in. It is kept out of every spending total.
   // A repayment names the people it settles: settles = [{ id, amount }]. Older single-id values are read too.
   const settlesOf = (x) => (Array.isArray(x.settles) ? x.settles : x.settles ? [{ id: String(x.settles), amount: Number(x.amount || 0) }] : []);
-  const isCredit = (x) => x.direction === "credit" && settlesOf(x).length === 0 && !x.borrow;
+  const isCredit = (x) => x.direction === "credit" && settlesOf(x).length === 0 && !x.borrow && !x.refund;
   // A repayment of money you paid for someone: it adds to the account, but it is not income.
   const isSettle = (x) => x.direction === "credit" && settlesOf(x).length > 0;
   // Borrowed money adds to the account but is not income. Paying it back is a transfer out (repays = the borrowing's id).
@@ -1215,7 +1219,7 @@ window.startExpenseApp = async () => {
     const m = new Map();
     list.forEach((x) => {
       const key = keyOf(x) || "Unknown";
-      m.set(key, (m.get(key) || 0) + Number(x.amount || 0));
+      m.set(key, (m.get(key) || 0) + spendAmt(x));
     });
     return [...m.entries()].map(([name, amount]) => ({ name, amount })).sort((a, b) => b.amount - a.amount);
   };
@@ -1234,11 +1238,11 @@ window.startExpenseApp = async () => {
       dueTotal: sum(due),
       planned: spent + sum(due),
       prevSpent,
-      count: paid.length,
+      count: paid.filter((x) => !isRefund(x)).length,
       byCat: groupTotals(linesOf(paid), (x) => { const t = topOf(x.catId); return t ? t.name : "Uncategorised"; }),
       byPay: groupTotals(paid, (x) => payName(resolvePay(x).payId)),
-      byMerchant: groupTotals(paid.filter((x) => (x.merchant || "").trim()), (x) => x.merchant.trim()).slice(0, 5),
-      biggest: [...paid].sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5),
+      byMerchant: groupTotals(paid.filter((x) => (x.merchant || "").trim()), (x) => x.merchant.trim()).filter((m) => m.amount > 0).slice(0, 5),
+      biggest: paid.filter((x) => !isRefund(x)).sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0)).slice(0, 5),
       events: evIds.map((id) => ({ name: (evById(id) || {}).name || "Event", amount: sum(paid.filter((x) => x.eventId === id)) }))
         .sort((a, b) => b.amount - a.amount),
       due,
@@ -1460,9 +1464,9 @@ window.startExpenseApp = async () => {
         return {
           date: x.date || "",
           name: x.name || "(no name)",
-          kind: isCredit(x) || isSettle(x) || isBorrow(x) ? "↙" : isMove(x) ? "⇄" : "↗",
+          kind: moneyIn(x) ? "↙" : isMove(x) ? "⇄" : "↗",
           amount: Number(x.amount || 0),
-          via: isCredit(x) || isBorrow(x) ? payName(x.receivedIn)
+          via: isCredit(x) || isBorrow(x) || isRefund(x) ? payName(x.receivedIn)
             : isMove(x) ? moveText(x)
               : [payName(r.payId), payName(r.accId)].filter(Boolean).join(" · "),
         };
@@ -3290,11 +3294,130 @@ window.startExpenseApp = async () => {
     const k = $("creditKind");
     k.textContent = "";
     creditKindsOf().forEach((c) => { const parent = c.parentId ? state.payments.find((q) => q.id === c.parentId) : null; k.append(new Option(parent ? `${parent.name} › ${c.name}` : c.name, c.name)); });
-    const r = $("receivedIn");
-    r.textContent = "";
-    accountsOf().filter((a) => a.type === "bank" || a.type === "cash")
-      .forEach((a) => r.append(new Option(a.name, a.id)));
+    // "Refund" is always offered, even before a credit category of that name exists.
+    if (![...k.options].some((o) => o.value === REFUND_KIND)) k.append(new Option(REFUND_KIND, REFUND_KIND));
+    syncRefund();
     credRowsRender();
+  };
+  const REFUND_KIND = "Refund";
+  const refundMode = () => entryDirection === "credit" && $("creditKind").value === REFUND_KIND;
+  const entryCost = (e) => Number(e.billTotal || e.amount || 0);
+  const refundedOf = (id, exceptId) => round2(state.expenses.filter((x) => isRefund(x) && x.refundOf === id && x.id !== exceptId).reduce((t, x) => t + Number(x.amount || 0), 0));
+  const refundedText = (x) => { const n = isRefund(x) ? 0 : refundedOf(x.id); return n > 0 ? `Refunded ${money(n)}` : null; };
+  // A card can take a refund; salary and other income cannot go to a card.
+  const fillReceivedIn = () => {
+    const r = $("receivedIn");
+    const keep = r.value;
+    const cards = refundMode();
+    r.textContent = "";
+    accountsOf().filter((a) => a.type === "bank" || a.type === "cash" || (cards && a.type === "credit"))
+      .forEach((a) => r.append(new Option(a.name, a.id)));
+    if ([...r.options].some((o) => o.value === keep)) r.value = keep;
+  };
+  // Purchases this refund could be for: same amount first, then same shop, then the newest.
+  const refundChoices = () => {
+    const el = addForm.elements;
+    const amount = Number(el.amount.value || 0);
+    const date = el.date.value || String(el.when.value || "").slice(0, 10) || localDate();
+    const shop = plainName(el.merchant.value || el.name.value);
+    const acc = $("receivedIn").value;
+    const score = (e) => {
+      const n = plainName(e.merchant || e.name);
+      const sameShop = !!shop && !!n && (n.includes(shop) || shop.includes(n));
+      const sameAmount = !!amount && Math.abs(entryCost(e) - amount) < 0.005;
+      return { score: (sameAmount ? 4 : 0) + (sameShop ? 2 : 0) + (e.accId === acc ? 1 : 0), sure: (sameShop && (sameAmount || e.accId === acc)) };
+    };
+    return state.expenses
+      .filter((e) => e.status === "paid" && !notSpend(e) && !isRefund(e) && e.date && e.date <= date && dayGapOf(e.date, date) <= 180)
+      .map((e) => ({ e, ...score(e) }))
+      .sort((a, b) => b.score - a.score || b.e.date.localeCompare(a.e.date))
+      .slice(0, 40);
+  };
+  let refundPicked = false; // once chosen by hand, typing no longer changes it
+  const fillRefundOf = (choose) => {
+    const sel = $("refundOf");
+    const keep = choose !== undefined ? choose : refundPicked ? sel.value : null;
+    const list = refundChoices();
+    if (keep && !list.some((c) => c.e.id === keep)) {
+      const e = state.expenses.find((x) => x.id === keep);
+      if (e) list.unshift({ e, score: 0 });
+    }
+    sel.textContent = "";
+    sel.append(new Option("Not linked to an entry", ""));
+    list.forEach(({ e }) => sel.append(new Option(`${dayLabel(e.date)} · ${e.name || e.merchant || "Entry"} · ${money(entryCost(e))}`, e.id)));
+    // Pick for the user only when the shop agrees, and the amount or the account does too.
+    sel.value = keep !== null ? keep : list[0] && list[0].sure ? list[0].e.id : "";
+    $("refundCatBox").hidden = !!sel.value;
+  };
+  const fillRefundCats = (choose) => {
+    const sel = $("refundCat");
+    const keep = choose !== undefined ? choose : sel.value;
+    sel.textContent = "";
+    sel.append(new Option("Pick a category", ""));
+    tops().forEach((t) => {
+      sel.append(new Option(t.name, t.id));
+      state.categories.filter((c) => c.parentId === t.id).forEach((c) => sel.append(new Option(labelOf(c.id), c.id)));
+    });
+    sel.value = keep || "";
+  };
+  const syncRefund = (link, catId) => {
+    const on = refundMode();
+    $("refundBox").hidden = !on;
+    $("credPayBox").hidden = on;
+    $("creditSplit").hidden = on || entryDirection !== "credit";
+    if (on) creditSplit.reset();
+    fillReceivedIn();
+    if (on) { fillRefundCats(catId); fillRefundOf(link); }
+  };
+  $("creditKind").addEventListener("change", () => { refundPicked = false; syncRefund(); });
+  $("receivedIn").addEventListener("change", () => { if (refundMode()) fillRefundOf(); });
+  $("refundOf").addEventListener("change", () => { refundPicked = true; $("refundCatBox").hidden = !!$("refundOf").value; });
+  ["amount", "name"].forEach((n) => addForm.elements[n].addEventListener("change", () => { if (refundMode()) fillRefundOf(); }));
+  // A split purchase is refunded across its categories in the same proportions.
+  const refundSplits = (orig, amount) => {
+    if (!orig || !Array.isArray(orig.splits) || !orig.splits.length) return null;
+    const total = orig.splits.reduce((t, l) => t + Number(l.amount || 0), 0);
+    if (!total) return null;
+    let left = amount;
+    return orig.splits.map((l, i) => {
+      const part = i === orig.splits.length - 1 ? round2(left) : round2((amount * Number(l.amount || 0)) / total);
+      left -= part;
+      return { catId: l.catId, amount: part };
+    });
+  };
+  const saveRefund = async (el, name, amount, date) => {
+    const receivedIn = $("receivedIn").value || null;
+    if (!receivedIn) return setStatus("Pick where the refund went.", true);
+    if (amount <= 0) return setStatus("Enter the refund amount, above 0.", true);
+    const orig = $("refundOf").value ? state.expenses.find((x) => x.id === $("refundOf").value) : null;
+    if (orig) {
+      const left = round2(entryCost(orig) - refundedOf(orig.id, editingExpId));
+      if (amount > left) return setStatus(`Only ${money(Math.max(0, left))} of that entry is left to refund.`, true);
+      if (date < orig.date) return setStatus("The refund date is before the purchase.", true);
+    }
+    const catId = orig ? catOf(orig) : $("refundCat").value || null;
+    if (!orig && !catId) return setStatus("Pick the category the refund belongs to.", true);
+    const data = {
+      name, amount, date, time: el.time.value || null, month: selMonth, direction: "credit", creditKind: REFUND_KIND,
+      refund: true, refundOf: orig ? orig.id : null,
+      receivedIn, accId: receivedIn, note: el.note.value.trim(), status: "paid", recurringId: null, dueDay: null,
+      createdAt: Date.now(), catId, splits: refundSplits(orig, amount), payId: orig ? orig.payId || null : null, verId: null,
+      eventId: orig ? orig.eventId || null : null, merchant: orig ? orig.merchant || "" : "", settles: null,
+      txnId: el.txnId.value.trim() || manualTxnId(date),
+    };
+    $("addBtn").disabled = true;
+    const ok = editingExpId
+      ? await write(() => expCol.doc(editingExpId).update(data), "Could not save the changes.")
+      : await write(() => expCol.add({ ...data, by: window.myTag() }), "Could not record the refund.");
+    $("addBtn").disabled = false;
+    if (ok === null) return;
+    smsMarkDone();
+    if (editingExpId) state.expenses = state.expenses.map((y) => (y.id === editingExpId ? { ...y, ...data } : y));
+    else if (!state.expenses.some((x) => x.id === ok.id)) state.expenses.push({ id: ok.id, ...data });
+    clearAddFields();
+    setAddOpen(false);
+    setStatus("Refund saved.");
+    renderAll();
   };
   const fillMoveOptions = () => {
     fillAccSelect($("moveFrom"), accountsOf().filter((a) => a.type === "bank" || a.type === "cash"), null);
@@ -3389,8 +3512,9 @@ window.startExpenseApp = async () => {
   const saveCredit = async (el, name, amount, date) => {
     const kind = el.creditKind.value;
     const receivedIn = el.receivedIn.value || null;
-    if (!kind) return setStatus("Add a credit category in Settings first.", true);
+    if (!kind) return setStatus("Pick the kind of credit.", true);
     if (!receivedIn) return setStatus("Pick the account the money went into.", true);
+    if (kind === REFUND_KIND) return saveRefund(el, name, amount, date);
     if (!editingExpId) {
       const cs = creditSplit.read(amount);
       if (cs.error) return setStatus(cs.error, true);
@@ -3404,6 +3528,7 @@ window.startExpenseApp = async () => {
       createdAt: Date.now(), catId: null, payId: null, accId: receivedIn, verId: null,
       splits: null, eventId: null, merchant: "", settles: alloc.allocs.length ? alloc.allocs : null,
       txnId: el.txnId.value.trim() || manualTxnId(date), // a bank reference if given, otherwise a made-up ID
+      refund: false, refundOf: null,
     };
     const prevIds = editingExpId ? settlesOf(state.expenses.find((y) => y.id === editingExpId) || {}).map((s) => s.id) : [];
     $("addBtn").disabled = true;
@@ -3541,9 +3666,19 @@ $("expDelete").hidden = false;
     $("addBtn").textContent = "Save changes";
     $("expCancel").hidden = false;
 $("expDelete").hidden = false;
-    const kind = isCredit(x) ? "credit" : "expense";
+    const kind = isCredit(x) || isRefund(x) ? "credit" : "expense";
     const recs = db.owed().filter((d) => !d.removed && sharesOf(d)[x.id] !== undefined).map((d) => ({ ...d, amount: sharesOf(d)[x.id].amount }));
     setAddOpen(true, kind);
+    if (kind === "credit") {
+      // Put back what was saved; the form starts from its first choices.
+      const k = $("creditKind");
+      const want = isRefund(x) ? REFUND_KIND : x.creditKind;
+      if (want && ![...k.options].some((o) => o.value === want)) k.append(new Option(want, want));
+      k.value = want || "";
+      syncRefund(x.refundOf || "", x.catId || "");
+      refundPicked = true;
+      $("receivedIn").value = x.receivedIn || x.accId || "";
+    }
     if (kind === "expense" && recs.length) {
       // Rebuild the People split: your share first, then each person's amount.
       $("pplMode").value = "amount";
@@ -3914,7 +4049,7 @@ $("expDelete").hidden = false;
     dot.className = "tx-dot";
     dot.setAttribute("aria-hidden", "true");
     amt.replaceChildren();
-    if (isCredit(x) || isSettle(x) || isBorrow(x)) {
+    if (moneyIn(x)) {
       dot.style.background = "var(--in)";
       amt.classList.add("in");
       amt.append(callArrow("M16 4 L4 16 M4 9 V16 H11"));
@@ -3945,7 +4080,7 @@ $("expDelete").hidden = false;
       meta.className = "meta";
       meta.textContent = (isMove(x)
         ? [x.date, moveText(x)]
-        : [x.date, x.time || null, x.merchant, catText(x), payText(x), x.eventId ? `Event: ${evName(x.eventId)}` : null]).filter(Boolean).join(" · ");
+        : [x.date, x.time || null, isRefund(x) ? `Refund to ${payName(x.receivedIn)}` : null, x.merchant, catText(x), isRefund(x) ? null : payText(x), x.eventId ? `Event: ${evName(x.eventId)}` : null, refundedText(x)]).filter(Boolean).join(" · ");
       detail.append(meta);
       if (x.note) {
         const memo = document.createElement("div");
@@ -4915,6 +5050,16 @@ $("expDelete").hidden = false;
     const moving = tag === "transfer" || tag === "atm";
     setDirection(isIn ? "credit" : "expense");
     fillFromAlert(src, isIn);
+    if (isIn && !moving) {
+      const k = $("creditKind");
+      refundPicked = false;
+      if (tag === "refund") k.value = REFUND_KIND;
+      else if (k.value === REFUND_KIND) k.selectedIndex = 0;
+      syncRefund();
+      const acc = moneyAccOf(src);
+      if (acc && [...$("receivedIn").options].some((o) => o.value === acc.id)) $("receivedIn").value = acc.id;
+      if (tag === "refund") fillRefundOf();
+    }
     if (moving) {
       setDirection("move");
       addForm.elements.name.value = "";
@@ -4948,7 +5093,7 @@ $("expDelete").hidden = false;
     smsMarkGmailId = item.gmailId || null;
     const atm = item.atm || /\bATM\b|withdraw/i.test(`${item.merchant || ""} ${item.raw || ""}`);
     const tags = isIn
-      ? [["income", "Income"], ["borrowed", "Borrowed"], ["transfer", "Transfer"], ["entered", "Already entered"]]
+      ? [["income", "Income"], ["refund", "Refund"], ["borrowed", "Borrowed"], ["transfer", "Transfer"], ["entered", "Already entered"]]
       : [["expense", "Expense"], ["repay", "Repayment"], ["transfer", "Transfer"], ["atm", "ATM"], ["entered", "Already entered"]];
     const row = $("tagRow");
     row.textContent = "";
@@ -4963,7 +5108,10 @@ $("expDelete").hidden = false;
       row.append(b);
     });
     row.hidden = false;
-    applyTag(item, item.partner ? "transfer" : atm && !isIn ? "atm" : isIn ? "income" : "expense");
+    // Income cannot go to a card, so money arriving on one is most likely a refund. Gmail alerts carry no message text.
+    const onCard = (moneyAccOf(item) || {}).type === "credit";
+    const back = isIn && (onCard || /refund|revers/i.test(`${item.merchant || ""} ${item.raw || ""}`));
+    applyTag(item, item.partner ? "transfer" : atm && !isIn ? "atm" : back ? "refund" : isIn ? "income" : "expense");
     setStatus("Check the details, then save. The alert leaves the list once saved.");
   };
 
@@ -8991,7 +9139,7 @@ $("expDelete").hidden = false;
     const byKey = {};
     linesOf(paid).forEach((x) => {
       const key = keyOf(x);
-      byKey[key] = (byKey[key] || 0) + Number(x.amount || 0);
+      byKey[key] = (byKey[key] || 0) + spendAmt(x);
     });
     let parts = Object.keys(byKey)
       .map((key) => ({ key, amount: byKey[key], idx: keyList.indexOf(key) }))
@@ -9004,7 +9152,8 @@ $("expDelete").hidden = false;
       ].filter((p) => p.amount > 0);
     }
 
-    donut($("donut"), parts, total);
+    const slices = parts.filter((p) => p.amount > 0);
+    donut($("donut"), slices, slices.reduce((t, p) => t + p.amount, 0));
 
     const legend = $("legend");
     legend.textContent = "";
@@ -9036,10 +9185,10 @@ $("expDelete").hidden = false;
       const m = (x.merchant || "").trim();
       if (!m) return;
       const e = byMerchant[m] || (byMerchant[m] = { name: m, amount: 0, count: 0 });
-      e.amount += Number(x.amount || 0);
-      e.count += 1;
+      e.amount += spendAmt(x);
+      if (!isRefund(x)) e.count += 1;
     });
-    const topM = Object.values(byMerchant).sort((a, b) => b.amount - a.amount).slice(0, 5);
+    const topM = Object.values(byMerchant).filter((m) => m.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 5);
     const ml = $("merchList");
     ml.textContent = "";
     $("merchEmpty").hidden = topM.length > 0;
@@ -9176,14 +9325,15 @@ $("expDelete").hidden = false;
     const totals = new Map();
     list.forEach((x) => {
       const k = pieKey(x, catSel);
-      totals.set(k, (totals.get(k) || 0) + Number(x.amount || 0));
+      totals.set(k, (totals.get(k) || 0) + spendAmt(x));
     });
     const parts = [...totals.entries()]
       .map(([key, amount]) => ({ key, amount }))
       .sort((a, b) => b.amount - a.amount);
     parts.forEach((p, i) => { p.idx = i; });
     const total = sum(list);
-    donut($("pvDonut"), parts, total);
+    const slices = parts.filter((p) => p.amount > 0);
+    donut($("pvDonut"), slices, slices.reduce((t, p) => t + p.amount, 0));
     const ul = $("pvLegend");
     ul.textContent = "";
     if (!parts.length) {
@@ -9216,11 +9366,11 @@ $("expDelete").hidden = false;
     list.forEach((x) => {
       const k = itemKey(x);
       const e = map.get(k) || { key: k, name: (x.name || "").trim() || "(no name)", amount: 0, count: 0 };
-      e.amount += Number(x.amount || 0);
-      e.count += 1;
+      e.amount += spendAmt(x);
+      if (!isRefund(x)) e.count += 1;
       map.set(k, e);
     });
-    const items = [...map.values()].sort((a, b) => b.amount - a.amount);
+    const items = [...map.values()].filter((i) => i.amount > 0).sort((a, b) => b.amount - a.amount);
     const box = $("pvItemList");
     box.textContent = "";
     if (!items.length) {
@@ -9377,9 +9527,9 @@ $("expDelete").hidden = false;
     const sums = new Map(keys.map((k) => [k, 0]));
     shown.forEach((x) => {
       const k = keyOf(x);
-      if (sums.has(k)) sums.set(k, sums.get(k) + Number(x.amount || 0));
+      if (sums.has(k)) sums.set(k, sums.get(k) + spendAmt(x));
     });
-    const vals = keys.map((k) => sums.get(k));
+    const vals = keys.map((k) => Math.max(0, sums.get(k))); // a day with more refunds than spending shows as nothing
     const total = sum(shown);
     const peakI = vals.reduce((best, v, i) => (v > vals[best] ? i : best), 0);
     const active = vals.filter((v) => v > 0).length;
@@ -9392,7 +9542,7 @@ $("expDelete").hidden = false;
 
     let text = total > 0
       ? `Total ${money(total)} across ${count} ${unit}${count === 1 ? "" : "s"}. Average ${money(avg)} a ${unit}. Highest ${peakPhrase} at ${money(vals[peakI])}. Spent in ${active} of them.`
-      : "Nothing paid for this selection in this period.";
+      : total < 0 ? `Refunds were ${money(-total)} more than spending in this period.` : "Nothing paid for this selection in this period.";
     if (tooLong) {
       text += ` The range is too long for the ${$("pvGroup").value} view, so months are shown.`;
     }
@@ -9464,7 +9614,7 @@ $("expDelete").hidden = false;
         return;
       }
       if ((x.accId || x.receivedIn) !== id) return;
-      if (isCredit(x) || isSettle(x) || isBorrow(x)) { out.inflow += amt; return; }
+      if (moneyIn(x)) { out.inflow += amt; return; }
       // A split bill leaves the account in full. The amount kept as your expense is only your share.
       out.outflow += Number(x.billTotal || amt);
     });
@@ -9492,7 +9642,7 @@ $("expDelete").hidden = false;
   const cardCycleSpent = (a) => {
     const p = cyclePeriod(a, 0);
     if (!p) return cardOwed(a);
-    return ledgerRows(a, p.keyFrom, p.keyTo).rows.reduce((s, r) => s + r.outflow, 0);
+    return ledgerRows(a, p.keyFrom, p.keyTo).rows.reduce((s, r) => s + r.outflow - (isRefund(r.x) ? r.inflow : 0), 0);
   };
 
   const balRow = (name, detail, amount, tone, indent) => {
@@ -9666,7 +9816,7 @@ $("expDelete").hidden = false;
     const acc = x.accId || x.receivedIn;
     if (debitIds.has(acc)) return { inflow: 0, outflow: amt };
     if (acc !== a.id) return null;
-    return isCredit(x) || isSettle(x) || isBorrow(x) ? { inflow: amt, outflow: 0 } : { inflow: 0, outflow: amt };
+    return moneyIn(x) ? { inflow: amt, outflow: 0 } : { inflow: 0, outflow: amt };
   };
 
 
@@ -9839,23 +9989,25 @@ $("expDelete").hidden = false;
     // Pie: spending only, so card payments and cash withdrawals are left out.
     const byCat = new Map();
     rows.forEach((r) => {
-      if (isMove(r.x) || !r.outflow) return;
+      const v = isRefund(r.x) ? -r.inflow : r.outflow;
+      if (isMove(r.x) || !v) return;
       const label = (cat(catOf(r.x)) || {}).name || "Other";
-      byCat.set(label, (byCat.get(label) || 0) + r.outflow);
+      byCat.set(label, (byCat.get(label) || 0) + v);
     });
     $("ledPie").textContent = "";
-    $("ledPie").append(pieSvg([...byCat].map(([label, value]) => ({ label, value })).sort((p, q) => q.value - p.value)) || "No spending yet.");
+    $("ledPie").append(pieSvg([...byCat].map(([label, value]) => ({ label, value })).filter((p) => p.value > 0).sort((p, q) => q.value - p.value)) || "No spending yet.");
 
     // Trend: spending per month, last 12 months, from the start date (not limited to the period).
     const all = ledgerRows(a, undefined, today + " 99:99").rows;
     const byMonth = new Map();
     all.forEach((r) => {
-      if (isMove(r.x) || !r.outflow) return;
+      const v = isRefund(r.x) ? -r.inflow : r.outflow;
+      if (isMove(r.x) || !v) return;
       const k = r.date.slice(0, 7);
-      byMonth.set(k, (byMonth.get(k) || 0) + r.outflow);
+      byMonth.set(k, (byMonth.get(k) || 0) + v);
     });
     const months = [...byMonth].sort((p, q) => p[0].localeCompare(q[0])).slice(-12)
-      .map(([k, value]) => ({ label: monthLabel(k).slice(0, 3), value }));
+      .map(([k, value]) => ({ label: monthLabel(k).slice(0, 3), value: Math.max(0, value) }));
     $("ledTrend").textContent = "";
     $("ledTrend").append(trendSvg(months) || "No spending yet.");
 
