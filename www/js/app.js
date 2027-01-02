@@ -8357,11 +8357,233 @@ $("expDelete").hidden = false;
     const ordered = [...$("accList").querySelectorAll(".acc-group")].map((group) =>
       accountsOf().find((a) => a.id === group.dataset.accountId)
     ).filter(Boolean);
-    ordered.forEach((a, index) => { a.order = (index + 1) * 100; });
-    const results = await Promise.all(ordered.map((a) =>
+    const changed = [];
+    ordered.forEach((a, index) => {
+      const nextOrder = (index + 1) * 100;
+      if (a.order !== nextOrder) {
+        a.order = nextOrder;
+        changed.push(a);
+      }
+    });
+    if (!changed.length) return;
+    const results = await Promise.all(changed.map((a) =>
       write(() => payCol.doc(a.id).update({ order: a.order }), "Could not save the account order.")
     ));
     if (results.every((result) => result !== null)) setStatus("Account order saved.");
+  };
+
+  let accDragActive = false;
+
+  const bindAccountDrag = (handle, group) => {
+    const startDrag = (startClientY, mode, touchId, pointerId) => {
+      if (accDragActive) return;
+      const box = $("accList");
+      const scroller = $("v-accounts");
+      if (!box || !scroller) return;
+      accDragActive = true;
+
+      const initialGroups = [...box.querySelectorAll(".acc-group")];
+      const initialOrder = initialGroups.map((el) => el.dataset.accountId);
+      const startBoxTop = box.getBoundingClientRect().top;
+      const startVisualTop = startBoxTop + group.offsetTop;
+      const dragHeight = group.offsetHeight;
+      let currentClientY = startClientY;
+      let rafId = 0;
+      let ended = false;
+
+      scroller.classList.add("is-reordering");
+      group.classList.add("is-dragging");
+      group.style.transition = "none";
+      group.style.transform = "translate3d(0, 0px, 0) scale(1.015)";
+      try { if (navigator.vibrate) navigator.vibrate(10); } catch (_) {}
+
+      const flipSwap = (moveFn) => {
+        const siblings = [...box.querySelectorAll(".acc-group")].filter((el) => el !== group);
+        const beforeTops = new Map(siblings.map((el) => [el, el.getBoundingClientRect().top]));
+        moveFn();
+        const boxTop = box.getBoundingClientRect().top;
+        const moved = [];
+        siblings.forEach((el) => {
+          const oldTop = beforeTops.get(el);
+          const newLayoutTop = boxTop + el.offsetTop;
+          const delta = oldTop - newLayoutTop;
+          if (Math.abs(delta) > 0.5) {
+            el.style.transition = "none";
+            el.style.transform = `translate3d(0, ${delta}px, 0)`;
+            moved.push(el);
+          }
+        });
+        if (moved.length) {
+          void box.offsetHeight;
+          moved.forEach((el) => {
+            el.style.transition = "transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+            el.style.transform = "";
+          });
+        }
+        try { if (navigator.vibrate) navigator.vibrate(8); } catch (_) {}
+      };
+
+      const updatePosition = () => {
+        if (ended) return;
+        const boxRect = box.getBoundingClientRect();
+        const minTop = boxRect.top - 16;
+        const maxTop = boxRect.bottom - dragHeight + 16;
+        const desiredTop = Math.max(minTop, Math.min(maxTop, startVisualTop + (currentClientY - startClientY)));
+        const dragCenterY = desiredTop + dragHeight / 2;
+
+        // Compare against un-transformed sibling layout midpoints so FLIP animations never cause oscillation.
+        let swapped = true;
+        while (swapped) {
+          swapped = false;
+          const prev = group.previousElementSibling;
+          if (prev && prev.classList.contains("acc-group")) {
+            const prevMid = boxRect.top + prev.offsetTop + prev.offsetHeight / 2;
+            if (dragCenterY < prevMid) {
+              flipSwap(() => box.insertBefore(group, prev));
+              swapped = true;
+              continue;
+            }
+          }
+          const next = group.nextElementSibling;
+          if (next && next.classList.contains("acc-group")) {
+            const nextMid = boxRect.top + next.offsetTop + next.offsetHeight / 2;
+            if (dragCenterY > nextMid) {
+              flipSwap(() => box.insertBefore(group, next.nextSibling));
+              swapped = true;
+            }
+          }
+        }
+
+        const slotViewportTop = box.getBoundingClientRect().top + group.offsetTop;
+        const dy = desiredTop - slotViewportTop;
+        group.style.transform = `translate3d(0, ${dy}px, 0) scale(1.015)`;
+      };
+
+      const tick = () => {
+        if (ended) return;
+        const scrollerRect = scroller.getBoundingClientRect();
+        const edge = 72;
+        let scrollDelta = 0;
+        if (currentClientY < scrollerRect.top + edge) {
+          const ratio = Math.min(1, (scrollerRect.top + edge - currentClientY) / edge);
+          scrollDelta = -Math.ceil(12 * ratio * ratio);
+        } else if (currentClientY > scrollerRect.bottom - edge) {
+          const ratio = Math.min(1, (currentClientY - (scrollerRect.bottom - edge)) / edge);
+          scrollDelta = Math.ceil(12 * ratio * ratio);
+        }
+        if (scrollDelta !== 0) {
+          const prevScroll = scroller.scrollTop;
+          scroller.scrollTop += scrollDelta;
+          if (scroller.scrollTop !== prevScroll) updatePosition();
+        }
+        rafId = requestAnimationFrame(tick);
+      };
+      rafId = requestAnimationFrame(tick);
+
+      const cleanupListeners = () => {
+        if (mode === "touch") {
+          document.removeEventListener("touchmove", onTouchMove);
+          document.removeEventListener("touchend", onTouchEnd);
+          document.removeEventListener("touchcancel", onTouchCancel);
+        } else {
+          if (pointerId !== null && handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+          document.removeEventListener("pointermove", onPointerMove);
+          document.removeEventListener("pointerup", onPointerUp);
+          document.removeEventListener("pointercancel", onPointerCancel);
+        }
+      };
+
+      const finish = (cancelled) => {
+        if (ended) return;
+        ended = true;
+        cancelAnimationFrame(rafId);
+        cleanupListeners();
+        scroller.classList.remove("is-reordering");
+
+        if (cancelled) {
+          // Restore original DOM order on cancel.
+          initialGroups.forEach((el) => {
+            if (el.isConnected) box.append(el);
+          });
+        }
+
+        group.style.transition = "transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1)";
+        group.style.transform = "translate3d(0, 0, 0) scale(1)";
+
+        const settle = async () => {
+          accDragActive = false;
+          if (!group.isConnected) return;
+          group.classList.remove("is-dragging");
+          box.querySelectorAll(".acc-group").forEach((el) => {
+            el.style.transition = "";
+            el.style.transform = "";
+          });
+          if (!cancelled) {
+            const finalOrder = [...box.querySelectorAll(".acc-group")].map((el) => el.dataset.accountId);
+            const changed = finalOrder.some((id, idx) => id !== initialOrder[idx]);
+            if (changed) await saveAccountOrder();
+          }
+        };
+        setTimeout(settle, 165);
+      };
+
+      const onTouchMove = (ev) => {
+        const touch = Array.from(ev.changedTouches).find((item) => item.identifier === touchId);
+        if (!touch) return;
+        ev.preventDefault();
+        currentClientY = touch.clientY;
+        updatePosition();
+      };
+      const onTouchEnd = (ev) => {
+        if (!Array.from(ev.changedTouches).some((item) => item.identifier === touchId)) return;
+        finish(false);
+      };
+      const onTouchCancel = (ev) => {
+        if (!Array.from(ev.changedTouches).some((item) => item.identifier === touchId)) return;
+        finish(true);
+      };
+
+      const onPointerMove = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        currentClientY = ev.clientY;
+        updatePosition();
+      };
+      const onPointerUp = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(false);
+      };
+      const onPointerCancel = (ev) => {
+        if (ev.pointerId !== pointerId) return;
+        finish(true);
+      };
+
+      if (mode === "touch") {
+        document.addEventListener("touchmove", onTouchMove, { passive: false });
+        document.addEventListener("touchend", onTouchEnd);
+        document.addEventListener("touchcancel", onTouchCancel);
+      } else {
+        document.addEventListener("pointermove", onPointerMove);
+        document.addEventListener("pointerup", onPointerUp);
+        document.addEventListener("pointercancel", onPointerCancel);
+      }
+    };
+
+    // Android WebView touch handling: native touch events with { passive: false }.
+    handle.addEventListener("touchstart", (ev) => {
+      if (!ev.changedTouches.length) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      const touch = ev.changedTouches[0];
+      startDrag(touch.clientY, "touch", touch.identifier, null);
+    }, { passive: false });
+
+    // Mouse drag support for desktop browsers.
+    handle.addEventListener("pointerdown", (ev) => {
+      if (ev.pointerType !== "mouse" || ev.button !== 0) return;
+      ev.preventDefault();
+      handle.setPointerCapture(ev.pointerId);
+      startDrag(ev.clientY, "mouse", null, ev.pointerId);
+    });
   };
 
   const renderAccounts = () => {
@@ -8398,72 +8620,7 @@ $("expDelete").hidden = false;
         handle.setAttribute("role", "button");
         handle.setAttribute("aria-label", "Drag to reorder " + a.name);
         handle.title = "Drag to reorder";
-        // Android WebView touch handling: use native touch events rather than pointer capture.
-        let activeTouchId = null;
-        const moveGroupToPoint = (x, y) => {
-          const target = document.elementFromPoint(x, y);
-          const targetGroup = target && target.closest("#accList .acc-group");
-          if (!targetGroup || targetGroup === group || targetGroup.parentNode !== group.parentNode) return;
-          const rect = targetGroup.getBoundingClientRect();
-          const insertAfter = y > rect.top + rect.height / 2;
-          targetGroup.parentNode.insertBefore(group, insertAfter ? targetGroup.nextSibling : targetGroup);
-        };
-        const onTouchMove = (ev) => {
-          if (activeTouchId === null) return;
-          const touch = Array.from(ev.changedTouches).find((item) => item.identifier === activeTouchId);
-          if (!touch) return;
-          ev.preventDefault();
-          moveGroupToPoint(touch.clientX, touch.clientY);
-        };
-        const cleanupTouch = () => {
-          document.removeEventListener("touchmove", onTouchMove);
-          document.removeEventListener("touchend", onTouchEnd);
-          document.removeEventListener("touchcancel", onTouchCancel);
-        };
-        const onTouchEnd = async (ev) => {
-          if (activeTouchId === null) return;
-          const ended = Array.from(ev.changedTouches).some((item) => item.identifier === activeTouchId);
-          if (!ended) return;
-          activeTouchId = null;
-          cleanupTouch();
-          group.classList.remove("is-dragging");
-          await saveAccountOrder();
-        };
-        const onTouchCancel = (ev) => {
-          if (activeTouchId === null) return;
-          const cancelled = Array.from(ev.changedTouches).some((item) => item.identifier === activeTouchId);
-          if (!cancelled) return;
-          activeTouchId = null;
-          cleanupTouch();
-          group.classList.remove("is-dragging");
-        };
-        handle.addEventListener("touchstart", (ev) => {
-          if (activeTouchId !== null || !ev.changedTouches.length) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          activeTouchId = ev.changedTouches[0].identifier;
-          group.classList.add("is-dragging");
-          document.addEventListener("touchmove", onTouchMove, { passive: false });
-          document.addEventListener("touchend", onTouchEnd);
-          document.addEventListener("touchcancel", onTouchCancel);
-        }, { passive: false });
-        // Keep mouse drag support for desktop browsers.
-        handle.addEventListener("pointerdown", (ev) => {
-          if (ev.pointerType !== "mouse" || ev.button !== 0) return;
-          ev.preventDefault();
-          handle.setPointerCapture(ev.pointerId);
-          group.classList.add("is-dragging");
-          const move = (moveEv) => moveGroupToPoint(moveEv.clientX, moveEv.clientY);
-          const finish = async () => {
-            if (handle.hasPointerCapture(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
-            document.removeEventListener("pointermove", move);
-            document.removeEventListener("pointerup", finish);
-            group.classList.remove("is-dragging");
-            await saveAccountOrder();
-          };
-          document.addEventListener("pointermove", move);
-          document.addEventListener("pointerup", finish);
-        });
+        bindAccountDrag(handle, group);
         card.append(handle);
       }
       head.append(left, kind);

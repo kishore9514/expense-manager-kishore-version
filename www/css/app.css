@@ -2060,11 +2060,23 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
   width: auto;
   min-width: 0;
 }
+#v-accounts.is-reordering {
+  overscroll-behavior: contain;
+  user-select: none;
+  -webkit-user-select: none;
+}
 #v-accounts .acc-group.is-dragging {
-  opacity: .6;
+  position: relative;
+  z-index: 20;
+  will-change: transform;
 }
 #v-accounts .acc-group.is-dragging .acc {
   border-color: var(--accent);
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+}
+#v-accounts .acc-group.is-dragging .acc-drag-handle {
+  cursor: grabbing;
+  color: var(--accent);
 }
 #v-accounts .acc-head {
   width: 100%;
@@ -2083,7 +2095,7 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
 #v-accounts .acc-body { padding: 4px 13px 12px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
 #v-accounts .acc-check { display: flex; align-items: center; gap: 10px; padding: 6px 2px; }
 #v-accounts .acc-check input { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
-#accList { display: grid; gap: 8px; margin-top: 8px; }
+#accList { position: relative; display: grid; gap: 8px; margin-top: 8px; }
 
 /* Owed to me */
 .owed-add {
