@@ -3737,6 +3737,136 @@ $("expDelete").hidden = false;
     recurringId: r.id,
     note: r.note || "",
     createdAt: Date.now(),
+    ...(r.cardEmi ? cardEmiFields(r, k) : {}),
+  });
+
+  // ---- Credit card EMI: each instalment is charged to the card by itself on its date ----
+  const CE = window.CardEmi;
+  const emiIndex = (r, k) => { const [y1, m1] = r.startMonth.split("-").map(Number); const [y2, m2] = k.split("-").map(Number); return (y2 - y1) * 12 + (m2 - m1); };
+  const cardEmiFields = (r, k) => {
+    const row = CE.schedule(r.cardEmi)[r.cardEmi.paid + emiIndex(r, k)];
+    return row ? { amount: row.amount, emiNo: row.no, emiPrincipal: row.principal, emiInterest: row.interest, emiGst: row.gst } : {};
+  };
+  // Instalments finished: those paid before the app knew the EMI, plus the months since that are charged or skipped.
+  const cardEmiStatus = (r) => {
+    const e = r.cardEmi;
+    const rows = CE.schedule(e);
+    const done = Math.min(e.months, e.paid + state.expenses.filter((x) => x.recurringId === r.id && (x.status === "paid" || x.status === "skipped")).length);
+    return {
+      left: e.months - done,
+      principalLeft: done ? rows[done - 1].close : e.principal,
+      next: rows[done] ? rows[done].amount : 0,
+      nextDate: rows[done] ? CE.addMonths(e.first, done - e.paid) : null,
+    };
+  };
+  let postingEmis = false;
+  const postCardEmis = async () => {
+    if (!ready || postingEmis) return;
+    postingEmis = true;
+    try {
+      let changed = false;
+      for (const r of state.recurring.filter((x) => x.cardEmi)) {
+        for (let i = 0; i < r.cardEmi.months - r.cardEmi.paid; i++) {
+          const date = CE.addMonths(r.cardEmi.first, i);
+          if (date > localDate()) break;
+          const k = date.slice(0, 7);
+          // Dated to the start of its day, so a card outstanding typed that day already includes it.
+          const charged = { status: "paid", date, createdAt: new Date(`${date}T00:00`).getTime() };
+          const have = state.expenses.find((x) => x.recurringId === r.id && x.month === k);
+          if (have) {
+            if (have.status !== "due") continue;
+            const ok = await write(() => expCol.doc(have.id).update(charged), "Could not add the EMI to the card.");
+            if (ok !== null) { Object.assign(have, charged); changed = true; }
+            continue;
+          }
+          const ref = expCol.doc(`${k}__${r.id}`);
+          const snap = await write(() => ref.get(), "Could not check the card EMI.");
+          if (!snap || snap.exists) continue;
+          const data = { ...occurrenceData(r, k), ...charged, by: window.myTag() };
+          const ok = await write(() => ref.create(data), "Could not add the EMI to the card.");
+          if (!ok) continue;
+          if (!state.expenses.some((x) => x.id === `${k}__${r.id}`)) state.expenses.push({ id: `${k}__${r.id}`, ...data });
+          changed = true;
+        }
+      }
+      if (changed) renderAll();
+    } finally {
+      postingEmis = false;
+    }
+  };
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) postCardEmis(); });
+
+  const emiForm = $("emiForm");
+  const emiCat = buildCatPicker($("emiCat"));
+  const setEmiOpen = (open) => {
+    emiForm.hidden = !open;
+    $("emiToggle").textContent = open ? "Close" : "+ Add card EMI";
+    $("emiToggle").setAttribute("aria-expanded", String(open));
+    if (!open) return;
+    setRecOpen(false);
+    emiForm.reset();
+    emiCat.set(null);
+    fillAccSelect(emiForm.elements.card, accountsOf().filter((a) => a.type === "credit"), null, "Pick the card");
+    emiForm.elements.first.value = localDate();
+    emiPreview();
+  };
+  // Reads the form: the EMI terms, or the reason they cannot be used.
+  const emiTerms = () => {
+    const el = emiForm.elements;
+    const principal = Number(el.principal.value), rate = Number(el.rate.value || 0), months = Number(el.months.value);
+    const paid = Number(el.paid.value || 0), gst = Number(el.gst.value || 0), emi = Number(el.emi.value || 0);
+    if (!(principal > 0)) return { error: "Enter the EMI amount converted." };
+    if (!(Number.isInteger(months) && months >= 1 && months <= 120)) return { error: "Enter the tenure in months." };
+    if (!(Number.isInteger(paid) && paid >= 0 && paid < months)) return { error: "Instalments already billed must be less than the tenure." };
+    if (rate < 0 || gst < 0) return { error: "Interest and GST cannot be negative." };
+    if (!el.first.value) return { error: "Pick the date of the next instalment." };
+    const terms = { principal, rate, months, paid, gst, emi: emi || null, first: el.first.value };
+    const rows = CE.schedule(terms);
+    if (rows.some((x) => x.principal <= 0)) return { error: "The EMI is too small for this interest rate." };
+    return { terms, rows };
+  };
+  const emiPreview = () => {
+    const t = emiTerms();
+    const el = $("emiInfo");
+    if (t.error) { el.textContent = ""; return; }
+    const { terms, rows } = t;
+    const left = rows.slice(terms.paid);
+    const total = left.reduce((a, x) => a + x.amount, 0);
+    el.textContent = `Next instalment ${money(left[0].amount)} · ${left.length} left · ${money(total)} still to be charged, up to ${monthLabel(CE.addMonths(terms.first, left.length - 1).slice(0, 7))}.`;
+  };
+  $("emiToggle").addEventListener("click", () => setEmiOpen(emiForm.hidden));
+  $("recToggle").addEventListener("click", () => setEmiOpen(false));
+  emiForm.addEventListener("input", emiPreview);
+  emiForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const el = emiForm.elements;
+    const name = el.name.value.trim();
+    const card = pay(el.card.value);
+    if (!name) return setStatus("Enter a name.", true);
+    if (!card) return setStatus("Pick the credit card.", true);
+    const t = emiTerms();
+    if (t.error) return setStatus(t.error, true);
+    const { terms, rows } = t;
+    const own = waysList().filter((w) => (card.ways || []).includes(w.id));
+    const way = ["swipe", "online"].map((n) => own.find((w) => w.name.toLowerCase() === n)).find(Boolean) || own[0];
+    const start = terms.first.slice(0, 7);
+    const data = {
+      name, amount: rows[terms.paid].amount, dueDay: Number(terms.first.slice(8, 10)),
+      startMonth: start, endMonth: addMonths(start, terms.months - terms.paid - 1),
+      catId: catFrom(el), payId: way ? way.id : null, accId: card.id, verId: null,
+      merchant: "", note: "", cardEmi: terms, createdAt: Date.now(),
+    };
+    $("emiSave").disabled = true;
+    const ref = await write(() => recCol.add(data), "Could not save the card EMI.");
+    $("emiSave").disabled = false;
+    if (!ref) return;
+    if (!state.recurring.some((r) => r.id === ref.id)) state.recurring.push({ id: ref.id, ...data });
+    setEmiOpen(false);
+    setStatus("Card EMI saved.");
+    renderAll();
+    await postCardEmis();
+    await ensureDue(thisMonth);
+    await ensureDue(selMonth);
   });
 
   // Adds the due item for each recurring expense that applies in month k, unless it already exists.
@@ -3767,7 +3897,7 @@ $("expDelete").hidden = false;
     if (openId === x.id) openId = null;
     if (x.borrow && repaymentsOf(x.id).length) return setStatus("Delete its repayments first, then the borrowing.", true);
     if (x.recurringId) {
-      if (x.status === "paid") {
+      if (x.status === "paid" && !(state.recurring.find((r) => r.id === x.recurringId) || {}).cardEmi) {
         // Deleting a paid recurring occurrence means undoing the payment, not skipping the month.
         // Rebuild its due fields from the recurring definition and clear payment-only metadata.
         const recurring = state.recurring.find((r) => r.id === x.recurringId);
@@ -6692,7 +6822,7 @@ $("expDelete").hidden = false;
     nm.textContent = r.name || "";
     const amt = document.createElement("span");
     amt.className = "amt";
-    amt.textContent = money(r.amount);
+    amt.textContent = money(r.cardEmi ? cardEmiStatus(r).next : r.amount);
     head.append(nm, amt);
     head.addEventListener("click", () => {
       if (isOpen) recExpanded.delete(r.id); else recExpanded.add(r.id);
@@ -6714,6 +6844,15 @@ $("expDelete").hidden = false;
         memo.className = "meta memo";
         memo.textContent = r.note;
         detail.append(memo);
+      }
+      if (r.cardEmi) {
+        const st = cardEmiStatus(r);
+        const line = document.createElement("div");
+        line.className = "meta";
+        line.textContent = st.left
+          ? `${st.left} of ${r.cardEmi.months} instalments left · principal pending ${money(st.principalLeft)} · next ${money(st.next)} on ${st.nextDate}`
+          : `All ${r.cardEmi.months} instalments are done.`;
+        detail.append(line);
       }
       if (r.loan) {
         const st = loanStatus(r);
@@ -6750,6 +6889,7 @@ $("expDelete").hidden = false;
             if (ok !== null) {
               Object.assign(x, { status: "due" });
               renderAll();
+              postCardEmis();
             } else {
               restore.disabled = false;
             }
@@ -6776,9 +6916,11 @@ $("expDelete").hidden = false;
         rateBtn.addEventListener("click", () => { rateOpenId = rateOpenId === r.id ? null : r.id; renderRecurring(); });
         actions.append(rateBtn);
       }
+      // A card EMI has fixed terms. To change them, delete it and add it again.
+      if (!r.cardEmi) actions.append(iconBtn("pen", "Edit " + (r.name || "item"), "", () => startEditRec(r)));
       actions.append(
-        iconBtn("pen", "Edit " + (r.name || "item"), "", () => startEditRec(r)),
         iconBtn("bin", "Delete " + (r.name || "item"), "bin", () => {
+          if (r.cardEmi && !confirm(`Delete the card EMI "${r.name || ""}"? Instalments already charged stay.`)) return;
           if (r.loan && !confirm(`Delete the loan "${r.name || ""}"? Its unpaid EMIs are removed. Paid entries stay.`)) return;
           deleteRec(r);
         })
@@ -6795,10 +6937,12 @@ $("expDelete").hidden = false;
     const rows = [...state.recurring].sort((a, b) => (a.dueDay || 0) - (b.dueDay || 0) || (a.name || "").localeCompare(b.name || ""));
     $("recEmpty").hidden = rows.length > 0;
     const loans = rows.filter((r) => r.loan);
-    const others = rows.filter((r) => !r.loan);
+    const emis = rows.filter((r) => r.cardEmi);
+    const others = rows.filter((r) => !r.loan && !r.cardEmi);
     const head = (text) => { const h = document.createElement("li"); h.className = "group-head"; h.textContent = text; return h; };
     if (loans.length) { ul.append(head("Loans:")); loans.forEach((r) => ul.append(recRow(r))); }
-    if (loans.length && others.length) ul.append(head("Other recurring:"));
+    if (emis.length) { ul.append(head("Card EMIs:")); emis.forEach((r) => ul.append(recRow(r))); }
+    if ((loans.length || emis.length) && others.length) ul.append(head("Other recurring:"));
     others.forEach((r) => ul.append(recRow(r)));
   };
 
@@ -10469,7 +10613,7 @@ $("expDelete").hidden = false;
     clearTimeout(slowTimer);
     setStatus("");
     ensureLoanSetup();
-    migrateBudgets().then(() => ensureDue(thisMonth)).then(() => ensureDue(selMonth));
+    migrateBudgets().then(postCardEmis).then(() => ensureDue(thisMonth)).then(() => ensureDue(selMonth));
   };
 
   // Seeds the starting categories once. The settings record stops it running again.
