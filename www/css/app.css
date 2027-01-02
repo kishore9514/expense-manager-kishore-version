@@ -2278,3 +2278,7 @@ input[type="date"], input[type="month"], input[type="time"] { width: auto; max-w
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+#v-balances .bal-edit { margin: 4px 0 10px; }
+#v-balances .bal-filter svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+#v-balances .bal-row.picked .bal-amt { margin-left: auto; }

@@ -9320,6 +9320,9 @@ $("expDelete").hidden = false;
   const renderBalances = () => {
     const box = $("balList");
     if (!box) return;
+    // A background refresh must not close the keyboard while a balance is being typed.
+    const typing = box.querySelector(".bal-edit");
+    if (balEdit && typing && typing.contains(document.activeElement)) return;
     box.textContent = "";
     loanCardsRender();
     const accs = accountsOf();
@@ -9364,6 +9367,7 @@ $("expDelete").hidden = false;
     [...banks, ...cashPots].forEach((a) => {
       const bal = bankBalance(a);
       box.append(pickable(balRow(a.name, a.type === "cash" ? "Cash pot" : "Bank account", money(bal), bal < 0 ? "neg" : "pos", false), a));
+      if (balEdit && balEdit.id === a.id) box.append(balForm(a));
       if (a.bankCheck && a.bankCheck.asOf) {
         const ours = balanceOn(a, a.bankCheck.asOf);
         const diff = Math.round((a.bankCheck.amount - ours) * 100) / 100;
@@ -9380,6 +9384,7 @@ $("expDelete").hidden = false;
     cards.forEach((a) => {
       const spent = cardCycleSpent(a);
       box.append(pickable(balRow(a.name, "Credit card · spent this billing cycle", money(spent), spent > 0 ? "neg" : "", false), a));
+      if (balEdit && balEdit.id === a.id) box.append(balForm(a));
     });
     debits
       .filter((d) => !accs.some((b) => b.id === d.linkedBankId && (b.type === "bank" || b.type === "cash")))
@@ -9388,6 +9393,40 @@ $("expDelete").hidden = false;
 
   // ---- Filter view: every entry behind one balance, so the number can be checked ----
   let balPicked = null; // the account card the user tapped last (in memory only)
+  let balEdit = null;   // the account whose balance is being corrected: { id, value }
+  // Correcting a balance moves the opening figure by the difference, so past entries stay and are not counted twice.
+  const balForm = (a) => {
+    const card = a.type === "credit";
+    const now = () => Math.round((card ? cardOwed(a) : bankBalance(a)) * 100) / 100;
+    const f = document.createElement("form");
+    f.className = "form bal-edit";
+    const input = document.createElement("input");
+    input.type = "number"; input.step = "0.01"; input.inputMode = "decimal";
+    input.value = balEdit.value ?? now();
+    input.addEventListener("input", () => { balEdit.value = input.value; });
+    const acts = document.createElement("div");
+    acts.className = "acts wide";
+    const cancel = button("Cancel", "ghost");
+    cancel.addEventListener("click", () => { balEdit = null; renderBalances(); });
+    acts.append(button("Save balance", "primary", "submit"), cancel);
+    f.append(labelled(card ? "Amount owed on the card now (₹)" : "Balance now (₹)", input), acts);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const wanted = Number(input.value);
+      if (input.value.trim() === "" || !Number.isFinite(wanted)) return setStatus("Enter the balance.", true);
+      const openingBalance = Math.round((Number(a.openingBalance || 0) + wanted - now()) * 100) / 100;
+      balEdit = null;
+      input.blur();
+      const ok = await write(() => payCol.doc(a.id).update({ openingBalance }), "Could not save the balance.");
+      if (ok === null) return renderBalances();
+      const acc = state.payments.find((p) => p.id === a.id);
+      if (acc) acc.openingBalance = openingBalance;
+      renderAll();
+      renderBalances();
+      setStatus(`${a.name} set to ${money(wanted)}.`);
+    });
+    return f;
+  };
   const FILTER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4 2v-8z"/></svg>';
   const pickable = (row, a) => {
     row.style.cursor = "pointer";
@@ -9400,7 +9439,14 @@ $("expDelete").hidden = false;
       btn.setAttribute("aria-label", "Show every entry for " + a.name);
       btn.innerHTML = FILTER_ICON;
       btn.addEventListener("click", (e) => { e.stopPropagation(); openLedger(a.id); });
-      row.append(btn);
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "bal-filter";
+      edit.setAttribute("aria-label", "Edit the balance of " + a.name);
+      edit.title = "Edit balance";
+      edit.append(iconBtn("pen", "Edit balance", "", () => {}).firstChild);
+      edit.addEventListener("click", (e) => { e.stopPropagation(); balEdit = { id: a.id, value: null }; renderBalances(); });
+      row.append(edit, btn);
     }
     return row;
   };
