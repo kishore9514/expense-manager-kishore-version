@@ -2035,22 +2035,31 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
 }
 #v-accounts .acc-toolbar .add-link { flex: 1; }
 #v-accounts .acc-group { display: grid; gap: 5px; }
+#v-accounts .acc:has(.acc-drag-handle) {
+  display: flex;
+  align-items: stretch;
+}
 #v-accounts .acc-drag-handle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  flex: 0 0 30px;
-  width: 30px;
-  min-height: 38px;
-  margin-right: 8px;
+  flex: 0 0 42px;
+  width: 42px;
+  min-height: 62px;
   color: var(--muted);
-  font-size: 23px;
+  font-size: 25px;
   cursor: grab;
   touch-action: none;
   user-select: none;
+  -webkit-user-select: none;
+}
+#v-accounts .acc:has(.acc-drag-handle) .acc-head {
+  flex: 1;
+  width: auto;
+  min-width: 0;
 }
 #v-accounts .acc-group.is-dragging {
-  opacity: .55;
+  opacity: .6;
 }
 #v-accounts .acc-group.is-dragging .acc {
   border-color: var(--accent);
