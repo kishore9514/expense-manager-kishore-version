@@ -2052,6 +2052,8 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+  -webkit-user-drag: none;
+  -webkit-tap-highlight-color: transparent;
 }
 #v-accounts .acc:has(.acc-drag-handle) .acc-head {
   flex: 1;
