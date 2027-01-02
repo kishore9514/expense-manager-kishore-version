@@ -2034,13 +2034,27 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
   gap: 8px;
 }
 #v-accounts .acc-toolbar .add-link { flex: 1; }
-#v-accounts .acc-order-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 0 13px 10px;
+#v-accounts .acc-group { display: grid; gap: 5px; }
+#v-accounts .acc-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px;
+  width: 30px;
+  min-height: 38px;
+  margin-right: 8px;
+  color: var(--muted);
+  font-size: 23px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
 }
-#v-accounts .acc-order-actions button { min-width: 92px; }
+#v-accounts .acc-group.is-dragging {
+  opacity: .55;
+}
+#v-accounts .acc-group.is-dragging .acc {
+  border-color: var(--accent);
+}
 #v-accounts .acc-head {
   width: 100%;
   display: flex;
