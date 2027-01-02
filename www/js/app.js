@@ -67,12 +67,15 @@ window.startExpenseApp = async () => {
   // A credit (salary, cashback, refund) is money in. It is kept out of every spending total.
   // A repayment names the people it settles: settles = [{ id, amount }]. Older single-id values are read too.
   const settlesOf = (x) => (Array.isArray(x.settles) ? x.settles : x.settles ? [{ id: String(x.settles), amount: Number(x.amount || 0) }] : []);
-  const isCredit = (x) => x.direction === "credit" && settlesOf(x).length === 0;
+  const isCredit = (x) => x.direction === "credit" && settlesOf(x).length === 0 && !x.borrow;
   // A repayment of money you paid for someone: it adds to the account, but it is not income.
   const isSettle = (x) => x.direction === "credit" && settlesOf(x).length > 0;
+  // Borrowed money adds to the account but is not income. Paying it back is a transfer out (repays = the borrowing's id).
+  const isBorrow = (x) => x.direction === "credit" && !!x.borrow;
+  const isRepay = (x) => x.direction === "transfer" && !!x.repays;
   // A move (card bill, cash withdrawal, bank to bank) is not spending either. It only changes balances.
   const isMove = (x) => x.direction === "transfer";
-  const notSpend = (x) => isCredit(x) || isSettle(x) || isMove(x);
+  const notSpend = (x) => isCredit(x) || isSettle(x) || isBorrow(x) || isMove(x);
   const parseAmount = (raw) => {
     const t = String(raw).trim();
     if (t === "") return null;
@@ -106,7 +109,7 @@ window.startExpenseApp = async () => {
 
   // ---- Moves between accounts: card bill, cash withdrawal, bank to bank ----
   const accName = (id) => (pay(id) ? pay(id).name : "?");
-  const moveText = (x) => `${accName(x.fromId)} → ${accName(x.toId)}`;
+  const moveText = (x) => `${accName(x.fromId)} → ${x.repays ? x.lender || "Lender" : accName(x.toId)}`;
   const moveName = (to) => (to.type === "credit" ? `Card bill: ${to.name}` : to.type === "cash" ? "Cash withdrawal" : "Transfer");
   // Money leaves a bank or cash pot and goes into a bank, cash pot or credit card. Debit cards and credit cards cannot be the source.
   const moveError = (from, to) => {
@@ -1436,7 +1439,7 @@ window.startExpenseApp = async () => {
     const d = reportData(k);
     const monthRows = state.expenses.filter((x) => x.month === k && x.status === "paid");
     const credits = monthRows.filter((x) => isCredit(x));
-    const moves = monthRows.filter((x) => isMove(x));
+    const moves = monthRows.filter((x) => isMove(x) && !isRepay(x));
     const received = sum(credits);
     const spent = d.spent;
     const dated = (a, b) => (a.date || "").localeCompare(b.date || "") || (a.createdAt || 0) - (b.createdAt || 0);
@@ -1457,10 +1460,10 @@ window.startExpenseApp = async () => {
         return {
           date: x.date || "",
           name: x.name || "(no name)",
-          kind: isCredit(x) || isSettle(x) ? "↙" : isMove(x) ? "⇄" : "↗",
+          kind: isCredit(x) || isSettle(x) || isBorrow(x) ? "↙" : isMove(x) ? "⇄" : "↗",
           amount: Number(x.amount || 0),
-          via: isCredit(x) ? payName(x.receivedIn)
-            : isMove(x) ? `${payName(x.fromId)} → ${payName(x.toId)}`
+          via: isCredit(x) || isBorrow(x) ? payName(x.receivedIn)
+            : isMove(x) ? moveText(x)
               : [payName(r.payId), payName(r.accId)].filter(Boolean).join(" · "),
         };
       }),
@@ -1501,6 +1504,9 @@ window.startExpenseApp = async () => {
       wrap.append(rptList(lines), rptNote("Balances are as of today."));
       sections.push(rptBlock("Summary", wrap));
     }
+
+    const borrowing = borrowSummary(`${k}-01`, lastDayOf(k));
+    if (hasBorrowing(borrowing)) sections.push(rptBlock("Borrowings", borrowBlock(borrowing)));
 
     // 2. Entries: every paid credit, expense and transfer, by date, for tallying against the bank.
     if (viewOn("rpEntries")) {
@@ -1684,6 +1690,10 @@ window.startExpenseApp = async () => {
       categories: f.categories,
       budgets: f.budgets,
       transfers: f.transfers,
+      borrowings: (() => {
+        const b = borrowSummary(`${k}-01`, lastDayOf(k));
+        return hasBorrowing(b) ? b : null;
+      })(),
     };
   };
   const requestPdf = async () => {
@@ -2445,7 +2455,8 @@ window.startExpenseApp = async () => {
     const now = new Date();
     const day = now.getDate();
     const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-    const unpaidToday = state.expenses.filter((x) => x.status === "due" && x.month === thisMonth && x.dueDay && x.dueDay <= day).length;
+    const unpaidToday = state.expenses.filter((x) => x.status === "due" && x.month === thisMonth && x.dueDay && x.dueDay <= day).length
+      + openLoans().filter((l) => l.due && l.due <= date).length;
     Reminders.setPlan(JSON.stringify({ date, unpaidToday, pendingVisits: captures.length }));
   };
 
@@ -3054,6 +3065,154 @@ window.startExpenseApp = async () => {
     });
   };
   attachNameList($("owedAddName"));
+
+  // ---- Money I borrowed: each borrowing is an entry; what is left is the amount less its repayments ----
+  const repaymentsOf = (id) => state.expenses.filter((x) => isRepay(x) && x.repays === id);
+  const round2 = (n) => Math.round(n * 100) / 100;
+  // Every borrowing with what has been paid back. With `upto` (a date), only what had happened by then.
+  const loansTaken = (upto) => state.expenses
+    .filter((x) => isBorrow(x) && (!upto || x.date <= upto))
+    .map((x) => {
+      const paid = round2(sum(repaymentsOf(x.id).filter((r) => !upto || r.date <= upto)));
+      return { id: x.id, lender: x.lender || "Lender", amount: Number(x.amount || 0), date: x.date, due: x.dueDate || "", paid, left: Math.max(0, round2(Number(x.amount || 0) - paid)) };
+    })
+    .sort((a, b) => String(a.due).localeCompare(String(b.due)));
+  const openLoans = () => loansTaken().filter((l) => l.left > 0);
+  const dueText = (l) => (!l.due ? "no due date" : l.due < localDate() ? `overdue since ${dayLabel(l.due)}` : `due ${dayLabel(l.due)}`);
+  const moneyAccounts = () => accountList().filter((a) => a.type === "bank" || a.type === "cash");
+  const newEntry = (date) => ({ date, month: date.slice(0, 7), status: "paid", recurringId: null, dueDay: null, createdAt: Date.now() });
+  const addEntry = async (data, fail) => {
+    const ref = await write(() => expCol.add({ ...data, by: window.myTag() }), fail);
+    if (!ref) return false;
+    // The data listener may have added it already.
+    if (!state.expenses.some((x) => x.id === ref.id)) state.expenses.push({ id: ref.id, ...data });
+    renderAll();
+    renderBalances();
+    return true;
+  };
+
+  let repayId = null; // the borrowing whose repay form is open
+  const repayForm = (l) => {
+    const f = document.createElement("form");
+    f.className = "form";
+    f.dataset.id = l.id;
+    f.style.cssText = "margin-top:8px;width:100%";
+    const amount = document.createElement("input");
+    amount.type = "number"; amount.min = "0"; amount.step = "0.01"; amount.inputMode = "decimal"; amount.value = l.left;
+    const date = document.createElement("input");
+    date.type = "date"; date.value = localDate();
+    const from = document.createElement("select");
+    fillAccSelect(from, moneyAccounts());
+    const acts = document.createElement("div");
+    acts.className = "acts wide";
+    const save = button("Save repayment", "primary", "submit");
+    const cancel = button("Cancel", "ghost");
+    cancel.addEventListener("click", () => { repayId = null; renderBorrow(); });
+    acts.append(save, cancel);
+    f.append(labelled("Amount (₹)", amount), labelled("Date", date), labelled("Paid from (cash, or bank for UPI)", from), acts);
+    f.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const n = parseAmount(amount.value);
+      if (n === null || n <= 0) return setStatus("Enter the amount repaid, above 0.", true);
+      if (n > l.left) return setStatus(`Only ${money(l.left)} is left to repay.`, true);
+      if (!date.value || date.value < l.date) return setStatus("Pick a date on or after the day you borrowed.", true);
+      if (!from.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
+      save.disabled = true;
+      repayId = null;
+      const ok = await addEntry({ ...newEntry(date.value), ...moveFields(from.value, null), repays: l.id, lender: l.lender, name: `Repaid ${l.lender}`, amount: n, note: "" }, "Could not record the repayment.");
+      if (ok) setStatus(n === l.left ? `${l.lender} is fully repaid.` : `Repayment saved. ${money(round2(l.left - n))} left.`);
+      else renderBorrow();
+    });
+    return f;
+  };
+  // Leaves the list alone while a repay form is open, so a background refresh does not wipe what is typed.
+  const renderBorrow = () => {
+    const list = $("borrowList");
+    if (!list) return;
+    fillAccSelect($("borrowInto"), moneyAccounts());
+    const open = openLoans();
+    $("borrowTotal").textContent = open.length ? `${money(open.reduce((t, l) => t + l.left, 0))} in all` : "";
+    $("borrowEmpty").hidden = open.length > 0;
+    const typing = list.querySelector("form");
+    if (typing && typing.dataset.id === repayId && open.some((l) => l.id === repayId)) return;
+    list.textContent = "";
+    open.forEach((l) => {
+      const li = document.createElement("li");
+      li.className = "row compact";
+      li.style.flexWrap = "wrap";
+      const main = document.createElement("div");
+      main.className = "main";
+      const nm = document.createElement("div");
+      nm.className = "nm";
+      nm.textContent = `You owe ${l.lender} ${money(l.left)}`;
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      sub.textContent = `borrowed ${money(l.amount)} on ${dayLabel(l.date)} · ${dueText(l)}` + (l.paid > 0 ? ` · ${money(l.paid)} repaid` : "");
+      if (l.due && l.due < localDate()) sub.style.color = "var(--danger)";
+      main.append(nm, sub);
+      li.append(main);
+      if (repayId === l.id) li.append(repayForm(l));
+      else {
+        const b = button("Repay", "ghost");
+        b.addEventListener("click", () => { repayId = l.id; renderBorrow(); });
+        li.append(b);
+      }
+      list.append(li);
+    });
+  };
+  attachNameList($("borrowName"));
+  $("borrowAdd").addEventListener("click", async () => {
+    const lender = $("borrowName").value.trim();
+    const amount = parseAmount($("borrowAmt").value);
+    const date = $("borrowDate").value || localDate();
+    const due = $("borrowDue").value;
+    const into = $("borrowInto").value;
+    if (!lender) return setStatus("Enter who you borrowed from.", true);
+    if (amount === null || amount <= 0) return setStatus("Enter the amount borrowed, above 0.", true);
+    if (!due) return setStatus("Pick the date you will return it.", true);
+    if (due < date) return setStatus("The due date is before the day you borrowed.", true);
+    if (!into) return setStatus("Add a bank account or cash pot under Accounts first.", true);
+    $("borrowAdd").disabled = true;
+    const ok = await addEntry({
+      ...newEntry(date), direction: "credit", borrow: true, lender, dueDate: due, name: `Borrowed from ${lender}`, amount,
+      creditKind: "Borrowed", receivedIn: into, accId: into, payId: null, verId: null, catId: null, splits: null,
+      eventId: null, merchant: "", settles: null, note: "", txnId: manualTxnId(date),
+    }, "Could not record the borrowing.");
+    $("borrowAdd").disabled = false;
+    if (!ok) return;
+    rememberNames([lender]);
+    ["borrowName", "borrowAmt", "borrowDate", "borrowDue"].forEach((id) => { $(id).value = ""; });
+    $("borrowAdd").closest("details").open = false;
+    setStatus(`Borrowed ${money(amount)} from ${lender}.`);
+  });
+
+  // Borrowings for a period: taken and repaid inside it, and what was still owed at its end.
+  const borrowSummary = (from, to) => {
+    const within = (x) => x.date >= from && x.date <= to;
+    const upto = to < localDate() ? to : localDate();
+    return {
+      taken: round2(sum(state.expenses.filter((x) => isBorrow(x) && within(x)))),
+      repaid: round2(sum(state.expenses.filter((x) => isRepay(x) && within(x)))),
+      owed: loansTaken(upto).filter((l) => l.left > 0),
+      loans: loansTaken(upto).filter((l) => l.left > 0 || (l.date >= from) || repaymentsOf(l.id).some(within)),
+    };
+  };
+  // Shared by the monthly report and the Pivot tab: totals, what is owed to whom, and repaid against outstanding.
+  const borrowBlock = (b) => {
+    const wrap = document.createElement("div");
+    const owed = round2(b.owed.reduce((t, l) => t + l.left, 0));
+    wrap.append(rptList([
+      { name: "Borrowed in this period", value: money(b.taken) },
+      { name: "Repaid in this period", value: money(b.repaid) },
+      { name: "Still owed at the end", value: money(owed) },
+    ]));
+    if (b.loans.length) {
+      wrap.append(rptNote("Repaid out of each borrowing"));
+      wrap.append(rptBars(b.loans.map((l) => ({ name: `${l.lender} · ${l.left > 0 ? dueText(l) : "closed"}`, amount: l.paid, whole: l.amount, label: `${money(l.paid)} of ${money(l.amount)}` })), 0));
+    }
+    return wrap;
+  };
+  const hasBorrowing = (b) => b.taken > 0 || b.repaid > 0 || b.loans.length > 0;
   // Settings > People names: remove names you no longer want suggested. Amounts owed are not changed.
   // Clear all needs a second tap, so one stray tap cannot empty the list.
   let namesArmed = false;
@@ -3343,6 +3502,7 @@ window.startExpenseApp = async () => {
   };
 
   const startEditExpense = (x) => {
+    if (x.borrow || x.repays) return setStatus("To change a borrowing or repayment, delete it and enter it again.", true);
     clearRef();
     editingExpId = x.id;
     const el = addForm.elements;
@@ -3458,6 +3618,7 @@ $("expDelete").hidden = false;
 
   const removeExpense = async (x) => {
     if (openId === x.id) openId = null;
+    if (x.borrow && repaymentsOf(x.id).length) return setStatus("Delete its repayments first, then the borrowing.", true);
     if (x.recurringId) {
       if (x.status === "paid") {
         // Deleting a paid recurring occurrence means undoing the payment, not skipping the month.
@@ -3747,7 +3908,7 @@ $("expDelete").hidden = false;
     dot.className = "tx-dot";
     dot.setAttribute("aria-hidden", "true");
     amt.replaceChildren();
-    if (isCredit(x) || isSettle(x)) {
+    if (isCredit(x) || isSettle(x) || isBorrow(x)) {
       dot.style.background = "var(--in)";
       amt.classList.add("in");
       amt.append(callArrow("M16 4 L4 16 M4 9 V16 H11"));
@@ -3786,10 +3947,9 @@ $("expDelete").hidden = false;
         memo.textContent = x.note;
         detail.append(memo);
       }
-      detail.append(
-        iconBtn("pen", "Edit " + (x.name || "expense"), "", () => startEditExpense(x)),
-        iconBtn("bin", "Delete " + (x.name || "expense"), "bin", onDelete)
-      );
+      // A borrowing or repayment is deleted and entered again; the entry form would lose its loan link.
+      if (!x.borrow && !x.repays) detail.append(iconBtn("pen", "Edit " + (x.name || "expense"), "", () => startEditExpense(x)));
+      detail.append(iconBtn("bin", "Delete " + (x.name || "expense"), "bin", onDelete));
       li.append(detail);
     }
     return li;
@@ -3914,7 +4074,9 @@ $("expDelete").hidden = false;
     const paid = all
       .filter((x) => x.status === "paid")
       .sort(byWhen);
-    $("dueBox").hidden = due.length === 0;
+    // Borrowings to return: in their due month, and in this month once overdue.
+    const borrowed = openLoans().filter((l) => l.due && (l.due.slice(0, 7) === selMonth || (selMonth === thisMonth && l.due.slice(0, 7) < thisMonth)));
+    $("dueBox").hidden = due.length === 0 && borrowed.length === 0;
     $("paidEmpty").hidden = paid.length > 0;
 
     // To pay: the chevron collapses or expands the list.
@@ -3927,7 +4089,30 @@ $("expDelete").hidden = false;
     dueToggle.onclick = () => { dueOpen = !dueOpen; renderMonth(true); };
     $("dueList").hidden = !dueOpen;
 
-    if (force || !openId) renderDueList(due);
+    if (force || !openId) {
+      renderDueList(due);
+      borrowed.forEach((l) => {
+        const li = document.createElement("li");
+        li.className = "row";
+        const main = document.createElement("div");
+        main.className = "main";
+        const nm = document.createElement("div");
+        nm.className = "nm";
+        nm.textContent = `Return to ${l.lender}`;
+        const sub = document.createElement("div");
+        sub.className = "sub";
+        sub.textContent = dueText(l);
+        if (l.due < localDate()) sub.style.color = "var(--danger)";
+        main.append(nm, sub);
+        const amt = document.createElement("span");
+        amt.className = "amt";
+        amt.textContent = money(l.left);
+        const b = button("Repay", "ghost");
+        b.addEventListener("click", () => { repayId = l.id; showTab("owed"); renderBorrow(); $("borrowList").scrollIntoView({ block: "center" }); });
+        li.append(main, amt, b);
+        $("dueList").append(li);
+      });
+    }
     renderPaidList(paid);
   };
 
@@ -8564,7 +8749,7 @@ $("expDelete").hidden = false;
           : historyMode === "income" ? isCredit(x)
             : !isMove(x) || showXfer))
       .sort(byWhen);
-    const spentTotal = sum(paid.filter((x) => !isCredit(x) && !isSettle(x) && !isMove(x)));
+    const spentTotal = sum(paid.filter((x) => !notSpend(x)));
     const receivedTotal = sum(paid.filter((x) => isCredit(x)));
     // Income shares its chart against received; All shares its chart against received plus spent.
     const total = historyMode === "income" ? receivedTotal : historyMode === "all" ? receivedTotal + spentTotal : spentTotal;
@@ -9031,6 +9216,10 @@ $("expDelete").hidden = false;
     renderPie(scoped, catSel);
     renderItems(scoped);
     renderTrendSection(scoped, from, to);
+    const b = borrowSummary(from, to);
+    $("pivBorrow").textContent = "";
+    $("pivBorrow").hidden = !hasBorrowing(b);
+    if (hasBorrowing(b)) $("pivBorrow").append(rptBlock("Borrowings", borrowBlock(b)));
   };
 
   $("pvCat").addEventListener("change", () => { $("pvItem").value = ""; renderPivot(); });
@@ -9072,7 +9261,7 @@ $("expDelete").hidden = false;
         return;
       }
       if ((x.accId || x.receivedIn) !== id) return;
-      if (isCredit(x) || isSettle(x)) { out.inflow += amt; return; }
+      if (isCredit(x) || isSettle(x) || isBorrow(x)) { out.inflow += amt; return; }
       // A split bill leaves the account in full. The amount kept as your expense is only your share.
       out.outflow += Number(x.billTotal || amt);
     });
@@ -9140,7 +9329,9 @@ $("expDelete").hidden = false;
     const debits = accs.filter((a) => a.type === "debit");
     const bankTotal = [...banks, ...cashPots].reduce((s, a) => s + bankBalance(a), 0);
     const owedTotal = cards.reduce((s, a) => s + cardOwed(a), 0);
-    const net = bankTotal - owedTotal;
+    const loans = openLoans();
+    const borrowedTotal = loans.reduce((t, l) => t + l.left, 0);
+    const net = bankTotal - owedTotal - borrowedTotal;
     const signed = (n) => (n < 0 ? "−" : "") + money(Math.abs(n));
 
     $("balAssets").textContent = money(bankTotal);
@@ -9148,8 +9339,12 @@ $("expDelete").hidden = false;
     $("balNet").textContent = signed(net);
     $("balNet").style.color = net < 0 ? "var(--danger)" : "";
     $("balDebt").textContent = money(Math.max(0, -net));
+    $("balBorrowed").textContent = money(borrowedTotal);
     $("balView").value = balView;
     $("balEmpty").hidden = accs.length > 0;
+    if (balView === "combined") {
+      if (loans.length) box.append(balRow(`Borrowed (${loans.length})`, "Still to be returned", money(borrowedTotal), "neg", false));
+    } else loans.forEach((l) => box.append(balRow(`Owed to ${l.lender}`, "Borrowed · " + dueText(l), money(l.left), "neg", false)));
 
     if (balView === "combined") {
       box.append(balRow(`Banks (${banks.length})`, "Balance across all bank accounts", money(banks.reduce((s, a) => s + bankBalance(a), 0)), "pos", false));
@@ -9222,7 +9417,7 @@ $("expDelete").hidden = false;
     const acc = x.accId || x.receivedIn;
     if (debitIds.has(acc)) return { inflow: 0, outflow: amt };
     if (acc !== a.id) return null;
-    return isCredit(x) || isSettle(x) ? { inflow: amt, outflow: 0 } : { inflow: 0, outflow: amt };
+    return isCredit(x) || isSettle(x) || isBorrow(x) ? { inflow: amt, outflow: 0 } : { inflow: 0, outflow: amt };
   };
 
 
@@ -9505,6 +9700,7 @@ $("expDelete").hidden = false;
     fillHEvents();
     fillPivotCats();
     renderOwed();
+    renderBorrow();
     renderMonth(false);
     renderRecurring();
     renderCategories(false);
