@@ -4318,14 +4318,16 @@ $("expDelete").hidden = false;
   }
 
   function genMerchant(text, credit) {
-    const end = '(?=\\s+on\\s+(?:\\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|\\s+dated\\b|\\s+via\\b|\\s+with\\b|\\s+using\\b|\\s+UMRN\\b|\\s+ref(?:erence)?\\b|\\s*\\(|\\.\\s|\\.$|;|,\\s|$)';
-    const starts = credit ? ['\\bInfo:', '\\bSender:', '\\bfrom\\b', '\\bby\\b'] : ['\\bInfo:', '\\bat\\b', '\\btowards\\b', '\\bto\\b', '\\bInfo\\b'];
+    const end = '(?=\\s+on\\s+(?:\\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|\\s+dated\\b|\\s+via\\b|\\s+with\\b|\\s+using\\b|\\s+UMRN\\b|\\s+date\\s*:|\\s+ref(?:erence)?\\b|\\s*\\(|\\.\\s|\\.$|;|,\\s|$)';
+    const starts = credit ? ['\\bInfo:', '\\bSender:', '\\bfrom\\b', '\\bby\\b'] : ['\\bInfo:', '\\bpaid to\\b', '\\bat\\b', '\\btowards\\b', '\\bto\\b', '\\bInfo\\b'];
+    // The safety advice and footer after the details would otherwise be read as the merchant.
+    const body = text.split(/\b(?:important note|if you (?:did|have) not|if (?:this|it) was not|not you\?|what you can do|for more details)/i)[0];
     for (const s of starts) {
       const re = new RegExp(s + '\\s*(?:VPA\\s+)?(.{2,60}?)' + end, 'ig');
       let m;
-      while ((m = re.exec(text))) {
+      while ((m = re.exec(body))) {
         const name = m[1].replace(/\s+\d{1,2}[\/-]\d{1,2}[\/-]\d{2,4}.*$/, '').replace(/^[.\s*-]+|[\s.*_-]+$/g, '');
-        if (name.length > 1 && !/^(?:\d{1,2}:\d|rs\b|inr\b|your\b|the\b|a\/c|account\b|block|report|know|avoid|check|view|our\b|us\b|this\b|any\b|\d+$)/i.test(name) && !/credit card|\bbank (?:a\/c|account|card)/i.test(name)) return name;
+        if (name.length > 1 && !/^(?:\d{1,2}:\d|rs\b|inr\b|your\b|the\b|a\/c|account\b|block|report|know|avoid|check|view|our\b|us\b|this\b|any\b|help\b|\d+$)/i.test(name) && !/credit card|\bbank (?:a\/c|account|card)/i.test(name)) return name;
       }
     }
     return '';
@@ -4355,9 +4357,9 @@ $("expDelete").hidden = false;
     }
     if (!best) return null;
 
-    const l4 = text.match(/(?:[xX]{2,}|\*+|\bx(?=\d))[\sxX*-]*(\d{4})\b/) ||
-      text.match(/\bending(?:\s+(?:with|in))?\s*:?\s*[xX*]*\s*(\d{4})\b/i) ||
-      text.match(/\b(?:card|a\/c|account|acct)(?:\s*(?:no\.?|number))?\s*[:.]?\s*[xX*]*(\d{4})\b(?![-\/])/i);
+    const l4 = text.match(/\bending(?:\s+(?:with|in))?\s*:?\s*[xX*]*\s*(\d{4})\b/i) ||
+      text.match(/(?:[xX]{2,}|\*+|\bx(?=\d))[\sxX*-]*(\d{4})\b(?!@)/) ||
+      text.match(/\b(?:card|a\/c|account|acct)(?:\s*(?:no\.?|number))?\s*[:.]?\s*[xX*]*(\d{4})\b(?![-\/@])/i);
     const last4 = l4 ? l4[1] : '';
     const bank = genBank(sender) || genBank(text);
     const date = genDate(text) || fallbackDate || '';
