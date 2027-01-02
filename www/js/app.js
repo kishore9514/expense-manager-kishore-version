@@ -8376,8 +8376,8 @@ $("expDelete").hidden = false;
       const card = document.createElement("div");
       card.className = "acc";
 
-      const head = document.createElement("button");
-      head.type = "button";
+      const head = document.createElement(accReorderMode ? "div" : "button");
+      if (!accReorderMode) head.type = "button";
       head.className = "acc-head";
       const left = document.createElement("div");
       left.style.minWidth = "0";
@@ -8399,30 +8399,44 @@ $("expDelete").hidden = false;
         handle.setAttribute("aria-label", "Drag to reorder " + a.name);
         handle.title = "Drag to reorder";
         handle.addEventListener("pointerdown", (ev) => {
-          if (ev.button !== 0) return;
+          if (ev.pointerType === "mouse" && ev.button !== 0) return;
           ev.preventDefault();
-          const startGroup = group;
+          ev.stopPropagation();
           handle.setPointerCapture(ev.pointerId);
-          startGroup.classList.add("is-dragging");
+          group.classList.add("is-dragging");
         });
-        handle.addEventListener("pointermove", (ev) => {
-          if (!handle.hasPointerCapture(ev.pointerId) || !group.classList.contains("is-dragging")) return;
+        const onMove = (ev) => {
+          if (!handle.hasPointerCapture(ev.pointerId)) return;
           const target = document.elementFromPoint(ev.clientX, ev.clientY);
           const targetGroup = target && target.closest("#accList .acc-group");
-          if (!targetGroup || targetGroup === group) return;
+          if (!targetGroup || targetGroup === group || targetGroup.parentNode !== group.parentNode) return;
           const rect = targetGroup.getBoundingClientRect();
           const insertAfter = ev.clientY > rect.top + rect.height / 2;
           targetGroup.parentNode.insertBefore(group, insertAfter ? targetGroup.nextSibling : targetGroup);
-        });
-        const finishDrag = async (ev) => {
+        };
+        const onUp = async (ev) => {
           if (!handle.hasPointerCapture(ev.pointerId)) return;
           handle.releasePointerCapture(ev.pointerId);
+          document.removeEventListener("pointermove", onMove);
+          document.removeEventListener("pointerup", onUp);
+          document.removeEventListener("pointercancel", onCancel);
           group.classList.remove("is-dragging");
           await saveAccountOrder();
         };
-        handle.addEventListener("pointerup", finishDrag);
-        handle.addEventListener("pointercancel", finishDrag);
-        head.append(handle);
+        const onCancel = (ev) => {
+          if (!handle.hasPointerCapture(ev.pointerId)) return;
+          handle.releasePointerCapture(ev.pointerId);
+          document.removeEventListener("pointermove", onMove);
+          document.removeEventListener("pointerup", onUp);
+          document.removeEventListener("pointercancel", onCancel);
+          group.classList.remove("is-dragging");
+        };
+        handle.addEventListener("pointerdown", () => {
+          document.addEventListener("pointermove", onMove);
+          document.addEventListener("pointerup", onUp);
+          document.addEventListener("pointercancel", onCancel);
+        });
+        card.insertBefore(handle, head);
       }
       head.append(left, kind);
       head.addEventListener("click", () => {
