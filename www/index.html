@@ -882,7 +882,10 @@
   <section id="v-accounts" class="float" role="dialog" aria-label="Accounts" hidden>
     <div class="float-head"><h2 class="title-line">Accounts<button type="button" class="info-btn" data-info="accHelp" aria-expanded="false" aria-label="About accounts">i</button></h2><button type="button" class="ghost" id="accClose">Close</button></div>
     <div class="cat-help" id="accHelp" hidden><p>Each bank, card or cash pot is one card. Tap it to tick the ways you pay with it. Ways come from Settings → Ways to pay.</p></div>
-    <button type="button" class="add-link" id="accAddLink">+ Add an account</button>
+    <div class="acc-toolbar">
+      <button type="button" class="add-link" id="accAddLink">+ Add an account</button>
+      <button type="button" class="ghost" id="accReorderBtn" aria-pressed="false">Reorder</button>
+    </div>
     <form class="form" id="accForm" autocomplete="off" hidden>
       <label>Name
         <input type="text" name="name" maxlength="60" required placeholder="e.g. HDFC savings">
