@@ -3164,16 +3164,16 @@ window.startExpenseApp = async () => {
       list.append(li);
     });
   };
-  const saveBorrowing = async (lender, amount, date, due, into, ref) => {
+  const saveBorrowing = async (lender, amount, date, due, into, ref, time = null) => {
     const ok = await addEntry({
-      ...newEntry(date), direction: "credit", borrow: true, lender, dueDate: due, name: `Borrowed from ${lender}`, amount,
+      ...newEntry(date), time, direction: "credit", borrow: true, lender, dueDate: due, name: `Borrowed from ${lender}`, amount,
       creditKind: "Borrowed", receivedIn: into, accId: into, payId: null, verId: null, catId: null, splits: null,
       eventId: null, merchant: "", settles: null, note: "", txnId: ref || manualTxnId(date),
     }, "Could not record the borrowing.");
     if (ok) rememberNames([lender]);
     return ok;
   };
-  const saveRepayment = (l, amount, date, from, ref) => addEntry({ ...newEntry(date), ...moveFields(from, null), repays: l.id, lender: l.lender, name: `Repaid ${l.lender}`, amount, note: "", txnId: ref || "" }, "Could not record the repayment.");
+  const saveRepayment = (l, amount, date, from, ref, time = null) => addEntry({ ...newEntry(date), time, ...moveFields(from, null), repays: l.id, lender: l.lender, name: `Repaid ${l.lender}`, amount, note: "", txnId: ref || "" }, "Could not record the repayment.");
   attachNameList($("borrowName"));
   $("borrowAdd").addEventListener("click", async () => {
     const lender = $("borrowName").value.trim();
@@ -3405,6 +3405,8 @@ window.startExpenseApp = async () => {
       eventId: orig ? orig.eventId || null : null, merchant: orig ? orig.merchant || "" : "", settles: null,
       txnId: el.txnId.value.trim() || manualTxnId(date),
     };
+    // An edit keeps the moment the entry was first saved, so it is not counted again against a typed balance.
+    if (editingExpId) data.createdAt = (state.expenses.find((y) => y.id === editingExpId) || {}).createdAt || data.createdAt;
     $("addBtn").disabled = true;
     const ok = editingExpId
       ? await write(() => expCol.doc(editingExpId).update(data), "Could not save the changes.")
@@ -3531,6 +3533,8 @@ window.startExpenseApp = async () => {
       refund: false, refundOf: null,
     };
     const prevIds = editingExpId ? settlesOf(state.expenses.find((y) => y.id === editingExpId) || {}).map((s) => s.id) : [];
+    // An edit keeps the moment the entry was first saved, so it is not counted again against a typed balance.
+    if (editingExpId) data.createdAt = (state.expenses.find((y) => y.id === editingExpId) || {}).createdAt || data.createdAt;
     $("addBtn").disabled = true;
     const ok = editingExpId
       ? await write(() => expCol.doc(editingExpId).update(data), "Could not save the changes.")
@@ -3613,6 +3617,8 @@ window.startExpenseApp = async () => {
       dueDay: null,
       createdAt: Date.now(),
     };
+    // An edit keeps the moment the entry was first saved, so it is not counted again against a typed balance.
+    if (editingExpId) data.createdAt = (state.expenses.find((y) => y.id === editingExpId) || {}).createdAt || data.createdAt;
     $("addBtn").disabled = true;
     const ok = editingExpId
       ? await write(() => expCol.doc(editingExpId).update(data), "Could not save the changes.")
@@ -3837,7 +3843,7 @@ $("expDelete").hidden = false;
       }
     }
     // The device that marked it paid is recorded, so the monthly report can show who paid it.
-    const patch = { amount, ...fields, date, note: el.note.value.trim(), status: "paid", by: window.myTag() };
+    const patch = { amount, ...fields, date, note: el.note.value.trim(), status: "paid", paidAt: Date.now(), by: window.myTag() };
     const submit = form.querySelector(".primary");
     submit.disabled = true;
     const ok = await write(() => expCol.doc(x.id).update(patch), "Could not save the payment.");
@@ -4902,6 +4908,7 @@ $("expDelete").hidden = false;
     const t = new Date(item.at);
     return `${pad(t.getHours())}:${pad(t.getMinutes())}`;
   };
+  const alertTime = (item, date) => (date === item.date ? smsTimeOf(item) || item.time || null : null);
   // What the alert is: it decides which fields show and how it is saved.
   let alertTag = null;
   const showAlertForm = (form) => {
@@ -4924,7 +4931,7 @@ $("expDelete").hidden = false;
     const el = addForm.elements;
     el.name.value = item.merchant || item.payee || item.bank || "";
     el.amount.value = item.amount;
-    setWhen(item.date, smsTimeOf(item) || "00:00");
+    setWhen(item.date, smsTimeOf(item) || item.time || "00:00");
     el.merchant.value = item.merchant || item.payee || "";
     el.note.value = `From bank SMS (${item.bank || "bank"}${item.last4 ? " " + item.last4 : ""}${acc && (acc.addOns || []).includes(item.last4) ? ", add-on card" : ""})${item.guessed ? " - read without a rule, check the details" : ""}`;
     el.txnId.value = item.ref || "";
@@ -4977,7 +4984,7 @@ $("expDelete").hidden = false;
       if (!due.value) return setStatus("Pick the date you will return it.", true);
       if (due.value < date.value) return setStatus("The due date is before the day you borrowed.", true);
       if (!into.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
-      if (await saveBorrowing(lender.value.trim(), n, date.value, due.value, into.value, item.ref)) finishAlert(`Borrowed ${money(n)} from ${lender.value.trim()}.`);
+      if (await saveBorrowing(lender.value.trim(), n, date.value, due.value, into.value, item.ref, alertTime(item, date.value))) finishAlert(`Borrowed ${money(n)} from ${lender.value.trim()}.`);
     });
     form.append(tagField("Borrowed from", lender), tagField("Amount (₹)", amount), tagField("Received into", into), tagField("Date borrowed", date), tagField("Return by", due), acts);
     attachNameList(lender);
@@ -5001,7 +5008,7 @@ $("expDelete").hidden = false;
       if (n > l.left) return setStatus(`Only ${money(l.left)} is left to repay ${l.lender}.`, true);
       if (!date.value || date.value < l.date) return setStatus("Pick a date on or after the day you borrowed.", true);
       if (!from.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
-      if (await saveRepayment(l, n, date.value, from.value, item.ref)) finishAlert(`Repaid ${money(n)} to ${l.lender}.`);
+      if (await saveRepayment(l, n, date.value, from.value, item.ref, alertTime(item, date.value))) finishAlert(`Repaid ${money(n)} to ${l.lender}.`);
     });
     form.append(tagField("Repaying", loan), tagField("Amount (₹)", amount), tagField("Paid from", from), tagField("Date", date), acts);
     return form;
@@ -6256,7 +6263,7 @@ $("expDelete").hidden = false;
       return;
     }
     if (dueX) {
-      const patch = { ...data, status: "paid", recurringId: dueX.recurringId, dueDay: dueX.dueDay ?? null, createdAt: dueX.createdAt || Date.now() };
+      const patch = { ...data, status: "paid", recurringId: dueX.recurringId, dueDay: dueX.dueDay ?? null, createdAt: dueX.createdAt || Date.now(), paidAt: Date.now() };
       $("addBtn").disabled = true;
       const saved = await write(() => expCol.doc(dueX.id).update(patch), "Could not record the payment.");
       $("addBtn").disabled = false;
@@ -8009,6 +8016,7 @@ $("expDelete").hidden = false;
     form.append(markUI.el);
     let balI = null;
     let asI = null;
+    let balShown = "";
     let bankSel = null;
     let cycleI = null;
     if (a.type === "debit") {
@@ -8024,16 +8032,17 @@ $("expDelete").hidden = false;
       balI.type = "number";
       balI.step = "0.01";
       balI.inputMode = "decimal";
-      balI.value = a.openingBalance ?? 0;
+      balShown = String(round2(a.type === "credit" ? cardOwed(a) : bankBalance(a)));
+      balI.value = balShown;
       asI = document.createElement("input");
       asI.type = "date";
       asI.value = a.asOf || localDate();
-      // Amount and date share one line; the amount label says "on the as-of date", so the date needs no label.
+      asI.max = localDate();
+      // Amount and date share one line. The amount is what the account holds (or owes) right now.
       const amtRow = document.createElement("div");
       amtRow.className = "wide";
       amtRow.style.cssText = "display:grid;gap:8px;grid-template-columns:1fr 1fr;align-items:end";
-      asI.setAttribute("aria-label", "As of date");
-      amtRow.append(lab(a.type === "credit" ? "Outstanding on the as-of date (₹)" : "Balance on the as-of date (₹)", balI), asI);
+      amtRow.append(lab(a.type === "credit" ? "Outstanding now (₹)" : "Balance now (₹)", balI), lab("Count entries from", asI));
       form.append(amtRow);
     }
     if (a.type === "credit") {
@@ -8102,9 +8111,10 @@ $("expDelete").hidden = false;
       const last4 = last4I.value.trim();
       if (last4 && !/^\d{4}$/.test(last4)) return setStatus("Enter exactly 4 digits, or leave it empty.", true);
       data.last4 = last4 || null;
-      if (balI) {
-        data.openingBalance = Number(balI.value || 0);
-        data.asOf = asI.value || localDate();
+      // Left untouched, a rename or a cycle change does not move the balance or its time.
+      if (balI && (balI.value !== balShown || asI.value !== (a.asOf || localDate()))) {
+        data.asOf = asI.value && asI.value < localDate() ? asI.value : localDate();
+        data.balanceSet = balanceStamp(round2(Number(balI.value || 0)));
       }
       if (bankSel) data.linkedBankId = bankSel.value || null;
       if (cycleI) {
@@ -8767,6 +8777,7 @@ $("expDelete").hidden = false;
       asOf: el.asOf.value || localDate(),
       order: Date.now(),
     };
+    if (type !== "debit" && data.asOf === localDate()) data.balanceSet = balanceStamp(data.openingBalance);
     if (type === "debit" && !el.linkedBank.value) return setStatus("Pick the bank this debit card spends from.", true);
     if (type === "credit") {
       if (!el.billingDate.value || !el.dueAfter.value) return setStatus("Enter the billing date and the due days.", true);
@@ -9857,12 +9868,13 @@ $("expDelete").hidden = false;
   try { balView = localStorage.getItem(BAL_VIEW_KEY) === "combined" ? "combined" : "each"; } catch (e) { balView = "each"; }
 
   // Money in and out of one account, from `from` up to today. Due and skipped recurring items are not money yet.
-  const flowsOf = (id, from, to) => {
+  const flowsOf = (id, from, to, keep) => {
     const out = { inflow: 0, outflow: 0 };
     state.expenses.forEach((x) => {
       if (x.status === "due" || x.status === "skipped") return;
       const d = x.date || "";
       if (d < (from || "") || d > (to || localDate())) return;
+      if (keep && !keep(x)) return;
       const amt = Number(x.amount || 0);
       if (isMove(x)) {
         // A card bill or cash withdrawal: money leaves one account and arrives in another.
@@ -9878,22 +9890,45 @@ $("expDelete").hidden = false;
     return out;
   };
   const debitsOf = (bank) => accountsOf().filter((a) => a.type === "debit" && a.linkedBankId === bank.id);
+  // A balance typed by hand ("balance now") remembers its moment. Whatever happened before that moment is already inside the
+  // figure, even when it is entered or synced later. An entry without a time of its own goes by when it was saved or paid.
+  const balanceStamp = (amount) => ({ date: localDate(), at: Date.now(), amount });
+  const countedBy = (x, set) => {
+    const d = x.date || "";
+    if (d !== set.date) return d < set.date;
+    if (x.time && x.time !== "00:00") {
+      const t = new Date(set.at);
+      return x.time <= `${pad(t.getHours())}:${pad(t.getMinutes())}`;
+    }
+    return (x.paidAt || x.createdAt || 0) <= set.at;
+  };
+  // The figure the account starts from. With a hand-typed balance it is worked back from that figure, so every screen agrees.
+  const openingOf = (a) => {
+    const set = a.balanceSet;
+    const from = a.asOf || "";
+    if (!set || set.date < from) return Number(a.openingBalance || 0);
+    const keep = (x) => countedBy(x, set);
+    const f = flowsOf(a.id, from, set.date, keep);
+    if (a.type === "credit") return round2(set.amount - (f.outflow - f.inflow));
+    const onDebit = debitsOf(a).reduce((s, d) => s + flowsOf(d.id, from, set.date, keep).outflow, 0);
+    return round2(set.amount - (f.inflow - f.outflow - onDebit));
+  };
   const bankBalance = (a) => {
     const from = a.asOf || "";
     const f = flowsOf(a.id, from);
     const onDebit = debitsOf(a).reduce((s, d) => s + flowsOf(d.id, from).outflow, 0);
-    return Number(a.openingBalance || 0) + f.inflow - f.outflow - onDebit;
+    return openingOf(a) + f.inflow - f.outflow - onDebit;
   };
   // What the app says the bank balance was on a date (end of that day).
   const balanceOn = (a, day) => {
     const from = a.asOf || "";
     const f = flowsOf(a.id, from, day);
     const onDebit = debitsOf(a).reduce((s, d) => s + flowsOf(d.id, from, day).outflow, 0);
-    return Number(a.openingBalance || 0) + f.inflow - f.outflow - onDebit;
+    return openingOf(a) + f.inflow - f.outflow - onDebit;
   };
   const cardOwed = (a) => {
     const f = flowsOf(a.id, a.asOf || "");
-    return Number(a.openingBalance || 0) + f.outflow - f.inflow;
+    return openingOf(a) + f.outflow - f.inflow;
   };
   // What the card has been spent on in the current billing cycle only. Falls back to the full owed amount when no statement day is set.
   const cardCycleSpent = (a) => {
@@ -10004,7 +10039,7 @@ $("expDelete").hidden = false;
   // ---- Filter view: every entry behind one balance, so the number can be checked ----
   let balPicked = null; // the account card the user tapped last (in memory only)
   let balEdit = null;   // the account whose balance is being corrected: { id, value }
-  // Correcting a balance moves the opening figure by the difference, so past entries stay and are not counted twice.
+  // Correcting a balance records the figure and the moment, so past entries stay and are not counted twice.
   const balForm = (a) => {
     const card = a.type === "credit";
     const now = () => Math.round((card ? cardOwed(a) : bankBalance(a)) * 100) / 100;
@@ -10024,13 +10059,13 @@ $("expDelete").hidden = false;
       ev.preventDefault();
       const wanted = Number(input.value);
       if (input.value.trim() === "" || !Number.isFinite(wanted)) return setStatus("Enter the balance.", true);
-      const openingBalance = Math.round((Number(a.openingBalance || 0) + wanted - now()) * 100) / 100;
+      const balanceSet = balanceStamp(round2(wanted));
       balEdit = null;
       input.blur();
-      const ok = await write(() => payCol.doc(a.id).update({ openingBalance }), "Could not save the balance.");
+      const ok = await write(() => payCol.doc(a.id).update({ balanceSet }), "Could not save the balance.");
       if (ok === null) return renderBalances();
       const acc = state.payments.find((p) => p.id === a.id);
-      if (acc) acc.openingBalance = openingBalance;
+      if (acc) acc.balanceSet = balanceSet;
       renderAll();
       renderBalances();
       setStatus(`${a.name} set to ${money(wanted)}.`);
@@ -10094,7 +10129,7 @@ $("expDelete").hidden = false;
       if (e) rows.push({ x, date: d, time: x.time || "", ...e });
     });
     rows.sort((p, q) => keyOf(p.x).localeCompare(keyOf(q.x)));
-    return { rows, isCard, opening: Number(a.openingBalance || 0) };
+    return { rows, isCard, opening: openingOf(a) };
   };
 
   const SVG_NS = "http://www.w3.org/2000/svg";
@@ -10197,7 +10232,7 @@ $("expDelete").hidden = false;
   const balAt = (a, day) => balanceOn(a, day);
   // The balance at the start of a period: the start balance plus every entry before the period's start key.
   const openingFor = (a, period) => {
-    const base = Number(a.openingBalance || 0);
+    const base = openingOf(a);
     if (a.asOf && period.start <= a.asOf) return base;
     const { rows, isCard } = ledgerRows(a, undefined, period.keyFrom);
     return base + rows.reduce((s, r) => s + ledDelta(r, isCard), 0);
