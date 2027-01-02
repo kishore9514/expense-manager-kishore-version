@@ -3798,7 +3798,11 @@ $("expDelete").hidden = false;
 
   const emiForm = $("emiForm");
   const emiCat = buildCatPicker($("emiCat"));
+  let editingEmiId = null;
   const setEmiOpen = (open) => {
+    editingEmiId = null;
+    $("emiTitle").textContent = "Add a card EMI";
+    $("emiSave").textContent = "Save card EMI";
     emiForm.hidden = !open;
     $("emiToggle").textContent = open ? "Close" : "+ Add card EMI";
     $("emiToggle").setAttribute("aria-expanded", String(open));
@@ -3809,6 +3813,37 @@ $("expDelete").hidden = false;
     fillAccSelect(emiForm.elements.card, accountsOf().filter((a) => a.type === "credit"), null, "Pick the card");
     emiForm.elements.first.value = localDate();
     emiPreview();
+  };
+  const startEditEmi = (r) => {
+    setEmiOpen(true);
+    editingEmiId = r.id;
+    $("emiTitle").textContent = "Edit card EMI";
+    $("emiSave").textContent = "Save changes";
+    const el = emiForm.elements;
+    const e = r.cardEmi;
+    el.name.value = r.name || "";
+    fillAccSelect(el.card, accountsOf().filter((a) => a.type === "credit"), r.accId, "Pick the card");
+    ["principal", "rate", "months", "paid", "gst", "first"].forEach((key) => { el[key].value = e[key]; });
+    el.emi.value = e.emi || "";
+    emiCat.set(r.catId);
+    emiPreview();
+    emiForm.scrollIntoView({ block: "start" });
+  };
+  // Brings the entries already made for an edited EMI in line with its new terms.
+  const emiOutside = (r) => state.expenses.filter((x) => x.recurringId === r.id && (emiIndex(r, x.month) < 0 || emiIndex(r, x.month) >= r.cardEmi.months - r.cardEmi.paid));
+  const syncEmiEntries = async (r) => {
+    const gone = emiOutside(r);
+    state.expenses = state.expenses.filter((x) => !gone.includes(x));
+    for (const x of gone) await write(() => expCol.doc(x.id).delete(), "Some instalments could not be removed.");
+    for (const x of state.expenses.filter((y) => y.recurringId === r.id)) {
+      const date = CE.addMonths(r.cardEmi.first, emiIndex(r, x.month));
+      const { payId, accId, catId, name } = r;
+      const patch = { name, catId, payId, accId, dueDay: r.dueDay, ...cardEmiFields(r, x.month) };
+      // A charged instalment whose date has moved ahead of today waits for that date again.
+      if (x.status === "paid") Object.assign(patch, date > localDate() ? { status: "due", date: null } : { date, createdAt: new Date(`${date}T00:00`).getTime() });
+      const ok = await write(() => expCol.doc(x.id).update(patch), "Some instalments could not be updated.");
+      if (ok !== null) Object.assign(x, patch);
+    }
   };
   // Reads the form: the EMI terms, or the reason they cannot be used.
   const emiTerms = () => {
@@ -3850,17 +3885,29 @@ $("expDelete").hidden = false;
     const own = waysList().filter((w) => (card.ways || []).includes(w.id));
     const way = ["swipe", "online"].map((n) => own.find((w) => w.name.toLowerCase() === n)).find(Boolean) || own[0];
     const start = terms.first.slice(0, 7);
+    const old = editingEmiId ? state.recurring.find((r) => r.id === editingEmiId) : null;
     const data = {
       name, amount: rows[terms.paid].amount, dueDay: Number(terms.first.slice(8, 10)),
       startMonth: start, endMonth: addMonths(start, terms.months - terms.paid - 1),
-      catId: catFrom(el), payId: way ? way.id : null, accId: card.id, verId: null,
-      merchant: "", note: "", cardEmi: terms, createdAt: Date.now(),
+      catId: catFrom(el), payId: old && old.accId === card.id ? old.payId : way ? way.id : null, accId: card.id, verId: null,
+      merchant: "", note: "", cardEmi: terms, createdAt: old ? old.createdAt : Date.now(),
     };
+    if (old) {
+      const next = { ...old, ...data };
+      const charged = emiOutside(next).filter((x) => x.status === "paid").length;
+      if (charged && !confirm(`${charged} charged instalment(s) fall outside the new dates and will be removed from the card. Continue?`)) return;
+    }
     $("emiSave").disabled = true;
-    const ref = await write(() => recCol.add(data), "Could not save the card EMI.");
+    const ref = old
+      ? await write(() => recCol.doc(old.id).update(data), "Could not save the changes.")
+      : await write(() => recCol.add(data), "Could not save the card EMI.");
     $("emiSave").disabled = false;
-    if (!ref) return;
-    if (!state.recurring.some((r) => r.id === ref.id)) state.recurring.push({ id: ref.id, ...data });
+    if (ref === null) return;
+    if (old) {
+      const next = { ...old, ...data };
+      state.recurring = state.recurring.map((r) => (r.id === old.id ? next : r));
+      await syncEmiEntries(next);
+    } else if (!state.recurring.some((r) => r.id === ref.id)) state.recurring.push({ id: ref.id, ...data });
     setEmiOpen(false);
     setStatus("Card EMI saved.");
     renderAll();
@@ -6916,9 +6963,8 @@ $("expDelete").hidden = false;
         rateBtn.addEventListener("click", () => { rateOpenId = rateOpenId === r.id ? null : r.id; renderRecurring(); });
         actions.append(rateBtn);
       }
-      // A card EMI has fixed terms. To change them, delete it and add it again.
-      if (!r.cardEmi) actions.append(iconBtn("pen", "Edit " + (r.name || "item"), "", () => startEditRec(r)));
       actions.append(
+        iconBtn("pen", "Edit " + (r.name || "item"), "", () => (r.cardEmi ? startEditEmi(r) : startEditRec(r))),
         iconBtn("bin", "Delete " + (r.name || "item"), "bin", () => {
           if (r.cardEmi && !confirm(`Delete the card EMI "${r.name || ""}"? Instalments already charged stay.`)) return;
           if (r.loan && !confirm(`Delete the loan "${r.name || ""}"? Its unpaid EMIs are removed. Paid entries stay.`)) return;
