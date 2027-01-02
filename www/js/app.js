@@ -7917,6 +7917,7 @@ $("expDelete").hidden = false;
   const accWaysAllowed = (type) => waysOf().filter((w) => (w.appliesTo || []).includes(type));
   const accWaysNames = (a) => (a.ways || []).map((id) => (waysOf().find((w) => w.id === id) || {}).name).filter(Boolean);
   let accOpen = null;
+  let accReorderMode = false;
 
   const setAccWays = async (a, ways) => {
     const ok = await write(() => payCol.doc(a.id).update({ ways }), "Could not save the ways.");
@@ -8352,6 +8353,21 @@ $("expDelete").hidden = false;
     return card;
   };
 
+  const moveAccount = async (id, delta) => {
+    const ordered = accountsOf();
+    const from = ordered.findIndex((a) => a.id === id);
+    const to = from + delta;
+    if (from < 0 || to < 0 || to >= ordered.length) return;
+    const [moved] = ordered.splice(from, 1);
+    ordered.splice(to, 0, moved);
+    ordered.forEach((a, index) => { a.order = (index + 1) * 100; });
+    renderAccounts();
+    const results = await Promise.all(ordered.map((a) =>
+      write(() => payCol.doc(a.id).update({ order: a.order }), "Could not save the account order.")
+    ));
+    if (results.every((result) => result !== null)) setStatus("Account order saved.");
+  };
+
   const renderAccounts = () => {
     const box = $("accList");
     box.textContent = "";
@@ -8378,13 +8394,29 @@ $("expDelete").hidden = false;
       kind.textContent = ACC_TYPE_NAME[a.type] || a.type;
       head.append(left, kind);
       head.addEventListener("click", () => {
+        if (accReorderMode) return;
         accOpen = accOpen === a.id ? null : a.id;
         accPanel = null;
         renderAccounts();
       });
       card.append(head);
+      if (accReorderMode) {
+        const orderActions = document.createElement("div");
+        orderActions.className = "acc-order-actions";
+        const index = accs.findIndex((item) => item.id === a.id);
+        const up = button("Move up", "ghost");
+        up.setAttribute("aria-label", "Move " + a.name + " up");
+        up.disabled = index === 0;
+        up.addEventListener("click", () => moveAccount(a.id, -1));
+        const down = button("Move down", "ghost");
+        down.setAttribute("aria-label", "Move " + a.name + " down");
+        down.disabled = index === accs.length - 1;
+        down.addEventListener("click", () => moveAccount(a.id, 1));
+        orderActions.append(up, down);
+        card.append(orderActions);
+      }
 
-      if (accOpen === a.id) {
+      if (!accReorderMode && accOpen === a.id) {
         const body = document.createElement("div");
         body.className = "acc-body";
         // Cash pots get the same ticks as cards and banks: a way that "Works with: Cash" can be linked to them.
@@ -8435,6 +8467,15 @@ $("expDelete").hidden = false;
       (a.addOns || []).forEach((last4) => box.append(addOnCard(a, last4)));
     });
   };
+
+  $("accReorderBtn").addEventListener("click", () => {
+    accReorderMode = !accReorderMode;
+    accOpen = null;
+    accPanel = null;
+    $("accReorderBtn").textContent = accReorderMode ? "Done" : "Reorder";
+    $("accReorderBtn").setAttribute("aria-pressed", String(accReorderMode));
+    renderAccounts();
+  });
 
   // Banks a debit card can be linked to. The chosen bank is the one its spending comes out of.
   const fillAccBanks = (selected) => {
