@@ -2028,6 +2028,19 @@ button.set-row:hover .chev { color: var(--accent); transform: translateX(2px); }
   box-shadow: var(--shadow-xs);
   overflow: hidden;
 }
+#v-accounts .acc-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#v-accounts .acc-toolbar .add-link { flex: 1; }
+#v-accounts .acc-order-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 13px 10px;
+}
+#v-accounts .acc-order-actions button { min-width: 92px; }
 #v-accounts .acc-head {
   width: 100%;
   display: flex;
