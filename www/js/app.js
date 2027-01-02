@@ -3119,7 +3119,7 @@ window.startExpenseApp = async () => {
       if (!from.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
       save.disabled = true;
       repayId = null;
-      const ok = await addEntry({ ...newEntry(date.value), ...moveFields(from.value, null), repays: l.id, lender: l.lender, name: `Repaid ${l.lender}`, amount: n, note: "" }, "Could not record the repayment.");
+      const ok = await saveRepayment(l, n, date.value, from.value);
       if (ok) setStatus(n === l.left ? `${l.lender} is fully repaid.` : `Repayment saved. ${money(round2(l.left - n))} left.`);
       else renderBorrow();
     });
@@ -3160,6 +3160,16 @@ window.startExpenseApp = async () => {
       list.append(li);
     });
   };
+  const saveBorrowing = async (lender, amount, date, due, into, ref) => {
+    const ok = await addEntry({
+      ...newEntry(date), direction: "credit", borrow: true, lender, dueDate: due, name: `Borrowed from ${lender}`, amount,
+      creditKind: "Borrowed", receivedIn: into, accId: into, payId: null, verId: null, catId: null, splits: null,
+      eventId: null, merchant: "", settles: null, note: "", txnId: ref || manualTxnId(date),
+    }, "Could not record the borrowing.");
+    if (ok) rememberNames([lender]);
+    return ok;
+  };
+  const saveRepayment = (l, amount, date, from, ref) => addEntry({ ...newEntry(date), ...moveFields(from, null), repays: l.id, lender: l.lender, name: `Repaid ${l.lender}`, amount, note: "", txnId: ref || "" }, "Could not record the repayment.");
   attachNameList($("borrowName"));
   $("borrowAdd").addEventListener("click", async () => {
     const lender = $("borrowName").value.trim();
@@ -3173,14 +3183,9 @@ window.startExpenseApp = async () => {
     if (due < date) return setStatus("The due date is before the day you borrowed.", true);
     if (!into) return setStatus("Add a bank account or cash pot under Accounts first.", true);
     $("borrowAdd").disabled = true;
-    const ok = await addEntry({
-      ...newEntry(date), direction: "credit", borrow: true, lender, dueDate: due, name: `Borrowed from ${lender}`, amount,
-      creditKind: "Borrowed", receivedIn: into, accId: into, payId: null, verId: null, catId: null, splits: null,
-      eventId: null, merchant: "", settles: null, note: "", txnId: manualTxnId(date),
-    }, "Could not record the borrowing.");
+    const ok = await saveBorrowing(lender, amount, date, due, into);
     $("borrowAdd").disabled = false;
     if (!ok) return;
-    rememberNames([lender]);
     ["borrowName", "borrowAmt", "borrowDate", "borrowDue"].forEach((id) => { $(id).value = ""; });
     $("borrowAdd").closest("details").open = false;
     setStatus(`Borrowed ${money(amount)} from ${lender}.`);
@@ -3370,6 +3375,7 @@ window.startExpenseApp = async () => {
     if (open && openId) { openId = null; renderMonth(true); }
     addPanel.hidden = !open;
     document.body.classList.toggle("sheet-open", open);
+    if (!open && window.__endAlert) window.__endAlert();
     if (!open) { clearRef(); resetExpEdit(); resetTxn(); resetNote(); resetOwed(); $("smsDueBox").hidden = true; }
     setDirection(direction);
     addToggle.setAttribute("aria-expanded", String(open));
@@ -4362,6 +4368,7 @@ $("expDelete").hidden = false;
     return {
       kind: credit ? 'credit' : 'debit', bank: bank, account: isCredit ? 'credit' : 'bank', amount: best.amount, last4: last4,
       merchant: genMerchant(text, credit), date: date, ref: ref ? ref[1] : null, guessed: true,
+      atm: !credit && /\bATM\b[^.]{0,30}withdr|withdr\w*[^.]{0,40}\bATM\b|\bcash withdraw/i.test(text),
     };
   }
 
@@ -4580,7 +4587,7 @@ $("expDelete").hidden = false;
       let chip = null;
       try { chip = bankChipFor(matchedAcc, item.bank); } catch (e) { chip = null; }
       const editAlert = () => smsMark(item);
-      const ignoreAlert = () => { if (item.gmailId) gmailSetStatus(item.gmailId, "discarded"); if (item.key.startsWith("g:")) gmailSetStatus(item.key.slice(2), "discarded"); else smsDone(item.key); li.remove(); smsCards.delete(item.key); renderSmsCount(); };
+      const ignoreAlert = () => { if (item.partner) { const p = item.partner; if (p.gmailId) gmailSetStatus(p.gmailId, "discarded"); if (p.key.startsWith("g:")) gmailSetStatus(p.key.slice(2), "discarded"); else smsDone(p.key); } if (item.gmailId) gmailSetStatus(item.gmailId, "discarded"); if (item.key.startsWith("g:")) gmailSetStatus(item.key.slice(2), "discarded"); else smsDone(item.key); li.remove(); smsCards.delete(item.key); renderSmsCount(); };
       const mode = alertActions();
       const acts = document.createElement("div");
       acts.className = "actions";
@@ -4613,7 +4620,15 @@ $("expDelete").hidden = false;
   let smsMarkItem = null;
   const smsMarkDone = () => {
     if (!smsMarkKey) return;
-    if (smsMarkItem && smsMarkItem.key === smsMarkKey) noteSavedAlert(smsMarkItem);
+    const item = smsMarkItem && smsMarkItem.key === smsMarkKey ? smsMarkItem : null;
+    if (item) noteSavedAlert(item.own || item);
+    // The other side of a transfer closes only when it was saved as one.
+    const other = item && item.partner && (alertTag === "transfer" || alertTag === "entered") ? item.partner : null;
+    if (other) {
+      noteSavedAlert(other);
+      smsDone(other.key);
+      if (other.gmailId) gmailSetStatus(other.gmailId, "saved");
+    }
     smsMarkItem = null;
     smsDone(smsMarkKey);
     // A matched card also carries its Gmail alert; saving the entry must close that one too.
@@ -4750,19 +4765,23 @@ $("expDelete").hidden = false;
     const t = new Date(item.at);
     return `${pad(t.getHours())}:${pad(t.getMinutes())}`;
   };
-  const smsMark = (item) => {
-    const isIn = item.kind === "credit";
+  // What the alert is: it decides which fields show and how it is saved.
+  let alertTag = null;
+  const showAlertForm = (form) => {
+    $("addForm").hidden = !form;
+    $("tagPanel").hidden = form;
+  };
+  // Closing the form forgets the alert, so a later manual entry cannot close it by mistake.
+  window.__endAlert = () => {
+    smsMarkKey = null; smsMarkItem = null; smsMarkGmailId = null; smsMarkAcc = null; alertTag = null;
+    $("tagRow").hidden = true;
+    $("tagPanel").textContent = "";
+    showAlertForm(true);
+    $("moveLink").hidden = false;
+  };
+  // The usual expense or credit form, filled from the alert.
+  const fillFromAlert = (item, isIn) => {
     const acc = smsMatchAccount(item.last4, item.bank, item.account);
-    $("v-sms").hidden = true;
-    settingsEl.hidden = true;
-    settingsParent = false;
-    showTab("month");
-    const month = item.date.slice(0, 7);
-    if (selMonth !== month) {
-      if (![...mSel.options].some((o) => o.value === month)) return setStatus(`${month} is not in the month list.`, true);
-      mSel.value = month;
-      mSel.dispatchEvent(new Event("change"));
-    }
     setDirection(isIn ? "credit" : "expense");
     setAddOpen(true, isIn ? "credit" : "expense");
     const el = addForm.elements;
@@ -4774,9 +4793,6 @@ $("expDelete").hidden = false;
     el.txnId.value = item.ref || "";
     showTxn(true);
     showNote(!!el.note.value.trim());
-    smsMarkKey = item.key;
-    smsMarkItem = item;
-    smsMarkGmailId = item.gmailId || null;
     smsMarkAcc = acc ? acc.id : null;
     fillFromMerchant({ keepAcc: true });
     // The way (UPI, Netbanking, Swipe, Cash) and the card or account come from the alert itself.
@@ -4791,7 +4807,162 @@ $("expDelete").hidden = false;
     addPay.set({ payId: way ? way.id : null, accId: acc ? acc.id : null, verId: null });
     smsMarkMerchant = item.merchant || item.payee || "";
     fillSmsDue(item);
-    setStatus("Check the details, pick a category, then save. The alert leaves the list once saved.");
+  };
+
+  const tagField = (text, node) => labelled(text, node);
+  const tagInput = (type, value) => { const i = document.createElement("input"); i.type = type; if (type === "number") { i.step = "0.01"; i.inputMode = "decimal"; } i.value = value ?? ""; return i; };
+  const tagAccounts = (preselect) => { const sel = document.createElement("select"); fillAccSelect(sel, moneyAccounts(), preselect); return sel; };
+  const tagSave = (text, run) => {
+    const b = button(text, "primary", "submit");
+    const form = document.createElement("form");
+    form.className = "form";
+    form.addEventListener("submit", async (ev) => { ev.preventDefault(); b.disabled = true; await run(); b.disabled = false; });
+    const acts = document.createElement("div");
+    acts.className = "acts wide";
+    const cancel = button("Cancel", "ghost");
+    cancel.addEventListener("click", () => setAddOpen(false));
+    acts.append(b, cancel);
+    return { form, acts };
+  };
+  const finishAlert = (msg) => { smsMarkDone(); setAddOpen(false); setStatus(msg); renderAll(); };
+
+  const borrowedPanel = (item) => {
+    const acc = moneyAccOf(item);
+    const lender = tagInput("text"); lender.maxLength = 120; lender.placeholder = "e.g. Ravi";
+    const amount = tagInput("number", item.amount);
+    const date = tagInput("date", item.date);
+    const due = tagInput("date");
+    const into = tagAccounts(acc ? acc.id : null);
+    const { form, acts } = tagSave("Save borrowing", async () => {
+      const n = parseAmount(amount.value);
+      if (!lender.value.trim()) return setStatus("Enter who you borrowed from.", true);
+      if (n === null || n <= 0) return setStatus("Enter the amount borrowed, above 0.", true);
+      if (!due.value) return setStatus("Pick the date you will return it.", true);
+      if (due.value < date.value) return setStatus("The due date is before the day you borrowed.", true);
+      if (!into.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
+      if (await saveBorrowing(lender.value.trim(), n, date.value, due.value, into.value, item.ref)) finishAlert(`Borrowed ${money(n)} from ${lender.value.trim()}.`);
+    });
+    form.append(tagField("Borrowed from", lender), tagField("Amount (₹)", amount), tagField("Received into", into), tagField("Date borrowed", date), tagField("Return by", due), acts);
+    attachNameList(lender);
+    return form;
+  };
+  const repayPanel = (item) => {
+    const open = openLoans();
+    if (!open.length) { const p = document.createElement("p"); p.className = "note"; p.textContent = "You have no borrowing left to repay. Add it under Owed first."; return p; }
+    const acc = moneyAccOf(item);
+    const loan = document.createElement("select");
+    open.forEach((l) => loan.append(new Option(`${l.lender} · ${money(l.left)} left`, l.id)));
+    const exact = open.find((l) => l.left === Number(item.amount));
+    if (exact) loan.value = exact.id;
+    const amount = tagInput("number", item.amount);
+    const date = tagInput("date", item.date);
+    const from = tagAccounts(acc ? acc.id : null);
+    const { form, acts } = tagSave("Save repayment", async () => {
+      const l = open.find((x) => x.id === loan.value);
+      const n = parseAmount(amount.value);
+      if (n === null || n <= 0) return setStatus("Enter the amount repaid, above 0.", true);
+      if (n > l.left) return setStatus(`Only ${money(l.left)} is left to repay ${l.lender}.`, true);
+      if (!date.value || date.value < l.date) return setStatus("Pick a date on or after the day you borrowed.", true);
+      if (!from.value) return setStatus("Add a bank account or cash pot under Accounts first.", true);
+      if (await saveRepayment(l, n, date.value, from.value, item.ref)) finishAlert(`Repaid ${money(n)} to ${l.lender}.`);
+    });
+    form.append(tagField("Repaying", loan), tagField("Amount (₹)", amount), tagField("Paid from", from), tagField("Date", date), acts);
+    return form;
+  };
+  // Saved entries close in amount and date, closest first. Picking one only closes the alert.
+  const enteredPanel = (item) => {
+    const box = document.createElement("div");
+    box.style.cssText = "display:grid;gap:8px";
+    const near = state.expenses
+      .filter((e) => e.status === "paid" && e.date && item.date && dayGapOf(e.date, item.date) <= 5 && Math.abs(Number(e.billTotal || e.amount) - Number(item.amount)) <= Math.max(1, Number(item.amount) * 0.1))
+      .sort((a, b) => Math.abs(Number(a.billTotal || a.amount) - Number(item.amount)) - Math.abs(Number(b.billTotal || b.amount) - Number(item.amount)) || dayGapOf(a.date, item.date) - dayGapOf(b.date, item.date))
+      .slice(0, 8);
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent = near.length ? "Tap the entry this alert belongs to. Nothing new is added." : "No saved entry is close to this amount and date.";
+    box.append(note);
+    near.forEach((e) => {
+      const b = button(`${dayLabel(e.date)} · ${e.name || e.merchant || "Entry"} · ${money(e.billTotal || e.amount)}`, "ghost");
+      b.addEventListener("click", async () => {
+        // The bank reference is kept on the entry, so the sheet can match it too.
+        if (item.ref && (!e.txnId || /^Man[a-z]{3}\d{5}$/.test(e.txnId))) {
+          const ok = await write(() => expCol.doc(e.id).update({ txnId: item.ref }), "Could not update the entry.");
+          if (ok !== null) e.txnId = item.ref;
+        }
+        finishAlert("Alert linked to the saved entry.");
+      });
+      box.append(b);
+    });
+    return box;
+  };
+
+  const applyTag = (item, tag) => {
+    alertTag = tag;
+    const src = item.own || item;
+    [...$("tagRow").querySelectorAll("button")].forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.tag === tag)));
+    $("tagPanel").textContent = "";
+    $("moveLink").hidden = true;
+    $("dirBtn").hidden = true;
+    if (tag === "borrowed" || tag === "repay" || tag === "entered") {
+      showAlertForm(false);
+      $("tagPanel").append(tag === "borrowed" ? borrowedPanel(src) : tag === "repay" ? repayPanel(src) : enteredPanel(src));
+      return;
+    }
+    showAlertForm(true);
+    const isIn = src.kind === "credit";
+    const moving = tag === "transfer" || tag === "atm";
+    setDirection(isIn ? "credit" : "expense");
+    fillFromAlert(src, isIn);
+    if (moving) {
+      setDirection("move");
+      addForm.elements.name.value = "";
+      $("smsDueBox").hidden = true;
+      const mine = moneyAccOf(src);
+      const other = item.partner ? moneyAccOf(item.partner) : null;
+      const from = isIn ? other : mine;
+      const to = tag === "atm" ? accountsOf().find((a) => a.type === "cash") : isIn ? mine : other;
+      fillAccSelect($("moveFrom"), moneyAccounts(), null, "Pick account");
+      fillAccSelect($("moveTo"), accountsOf().filter((a) => a.type !== "debit"), null, "Pick account");
+      $("moveFrom").value = from && [...$("moveFrom").options].some((o) => o.value === from.id) ? from.id : "";
+      $("moveTo").value = to && [...$("moveTo").options].some((o) => o.value === to.id) ? to.id : "";
+    }
+    $("dirBtn").hidden = true;
+  };
+  const smsMark = (item) => {
+    const isIn = item.kind === "credit";
+    $("v-sms").hidden = true;
+    settingsEl.hidden = true;
+    settingsParent = false;
+    showTab("month");
+    const month = item.date.slice(0, 7);
+    if (selMonth !== month) {
+      if (![...mSel.options].some((o) => o.value === month)) return setStatus(`${month} is not in the month list.`, true);
+      mSel.value = month;
+      mSel.dispatchEvent(new Event("change"));
+    }
+    setAddOpen(true, isIn ? "credit" : "expense");
+    smsMarkKey = item.key;
+    smsMarkItem = item;
+    smsMarkGmailId = item.gmailId || null;
+    const atm = item.atm || /\bATM\b|withdraw/i.test(`${item.merchant || ""} ${item.raw || ""}`);
+    const tags = isIn
+      ? [["income", "Income"], ["borrowed", "Borrowed"], ["transfer", "Transfer"], ["entered", "Already entered"]]
+      : [["expense", "Expense"], ["repay", "Repayment"], ["transfer", "Transfer"], ["atm", "ATM"], ["entered", "Already entered"]];
+    const row = $("tagRow");
+    row.textContent = "";
+    const title = document.createElement("span");
+    title.className = "tag-title";
+    title.textContent = "This is";
+    row.append(title);
+    tags.forEach(([id, text]) => {
+      const b = button(text, "");
+      b.dataset.tag = id;
+      b.addEventListener("click", () => applyTag(item, id));
+      row.append(b);
+    });
+    row.hidden = false;
+    applyTag(item, item.partner ? "transfer" : atm && !isIn ? "atm" : isIn ? "income" : "expense");
+    setStatus("Check the details, then save. The alert leaves the list once saved.");
   };
 
   // Pending alerts stay until they are saved or dismissed, so a second check never clears them.
@@ -4926,7 +5097,7 @@ $("expDelete").hidden = false;
     const shown = db.gmailAlerts()
       .filter((a) => a.status === "pending" && !dismissed.has(a.id))
       .sort((x, y) => (Date.parse(x.msgDate) || 0) - (Date.parse(y.msgDate) || 0));
-    return shown.map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", amount: a.amount, bank: a.bank, account: a.account, guessed: !!a.guessed, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
+    return shown.map((a) => ({ key: "g:" + a.id, gmail: true, source: "gmail", kind: a.kind === "credit" ? "credit" : "debit", atm: !!a.atm, amount: a.amount, bank: a.bank, account: a.account, guessed: !!a.guessed, last4: a.last4, merchant: a.merchant, payee: null, date: a.date, ref: a.ref || null, way: a.way || null, at: Date.parse(a.msgDate) || 0 }));
   };
   // The same payment in SMS and in Gmail is shown once: the SMS row, with both badges.
   const dayGapOf = (a, b) => Math.abs(Date.parse(a + "T00:00:00Z") - Date.parse(b + "T00:00:00Z")) / 86400000;
@@ -4951,22 +5122,27 @@ $("expDelete").hidden = false;
     if (e.status !== "paid" || !e.date || !a.date || dayGapOf(e.date, a.date) > 1) return false;
     if (Number(e.amount) !== Number(a.amount) && Number(e.billTotal) !== Number(a.amount)) return false;
     const isIn = a.kind === "credit";
-    if (e.direction === "transfer" ? isIn : (e.direction === "credit") !== isIn) return false;
-    const accId = e.direction === "transfer" ? e.fromId : (e.accId || e.receivedIn);
+    const move = e.direction === "transfer";
+    if (move ? isIn && !e.toId : (e.direction === "credit") !== isIn) return false;
+    const accId = move ? (isIn ? e.toId : e.fromId) : (e.accId || e.receivedIn);
     const acc = accId ? accountsOf().find((x) => x.id === accId) : null;
-    if (acc && acc.last4 && a.last4 && !hasDigits(acc, a.last4)) return false;
+    // A bank account also answers to the debit cards linked to it.
+    const owns = !!(acc && a.last4 && (hasDigits(acc, a.last4) || debitsOf(acc).some((d) => hasDigits(d, a.last4))));
+    if (acc && acc.last4 && a.last4 && !owns) return false;
     const x = plainName(a.merchant || a.payee), y = plainName(e.merchant || e.name);
     const sameName = !!x && !!y && (x.includes(y) || y.includes(x));
-    const sameAccount = !!(acc && a.last4 && hasDigits(acc, a.last4));
+    const sameAccount = owns;
     // Without a matching name or account, only an exact date on a transfer or income is enough.
     return sameName || ((sameAccount || e.direction === "transfer" || isIn) && e.date === a.date);
   };
   // Drops alerts whose payment is already saved as an entry, whichever way it was entered.
   const withoutSaved = (list) => {
-    const free = state.expenses.slice();
+    // A move between two accounts can clear one alert from each side.
+    const free = state.expenses.flatMap((e) => (e.direction === "transfer" && e.toId ? [{ e, side: "debit" }, { e, side: "credit" }] : [{ e, side: null }]));
     const claim = (a) => {
-      let i = free.findIndex((e) => e.date === a.date && entryFits(e, a));
-      if (i < 0) i = free.findIndex((e) => entryFits(e, a));
+      const fits = (f) => (!f.side || f.side === (a.kind || "debit")) && entryFits(f.e, a);
+      let i = free.findIndex((f) => f.e.date === a.date && fits(f));
+      if (i < 0) i = free.findIndex(fits);
       if (i >= 0) free.splice(i, 1);
       return i >= 0;
     };
@@ -4979,6 +5155,31 @@ $("expDelete").hidden = false;
       if (twin) { twin[source] = true; return false; }
       return !claim(a);
     });
+  };
+  // The account money moves through: a debit card stands for its bank.
+  const moneyAccOf = (a) => {
+    const acc = smsMatchAccount(a.last4, a.bank, a.account);
+    if (!acc || acc.type !== "debit") return acc;
+    return accountsOf().find((b) => b.id === acc.linkedBankId) || null;
+  };
+  // Money leaving one of your accounts and arriving in another shows as one card, a transfer.
+  const pairUp = (list) => {
+    const taken = new Set();
+    const out = [];
+    list.forEach((d) => {
+      if (d.kind === "credit") return;
+      const from = moneyAccOf(d);
+      if (!from || (from.type !== "bank" && from.type !== "cash")) return;
+      const c = list.find((x) => {
+        if (x.kind !== "credit" || taken.has(x.key) || Number(x.amount) !== Number(d.amount) || !x.date || !d.date || dayGapOf(x.date, d.date) > 1) return false;
+        const to = moneyAccOf(x);
+        return !!to && to.id !== from.id;
+      });
+      if (!c) return;
+      taken.add(c.key); taken.add(d.key);
+      out.push({ ...d, own: d, partner: c, merchant: `${from.name} → ${moneyAccOf(c).name}`, payee: null });
+    });
+    return [...list.filter((a) => !taken.has(a.key)), ...out];
   };
   const allAlerts = () => {
     const gm = gmailAlerts();
@@ -5002,7 +5203,7 @@ $("expDelete").hidden = false;
         gmailId: g.key.slice(2),
       };
     });
-    return withoutSaved([...sms, ...gm.filter((g) => !used.has(g.key))]);
+    return pairUp(withoutSaved([...sms, ...gm.filter((g) => !used.has(g.key))]));
   };
   // Called after each sheet refresh, so Gmail alerts appear once the data arrives.
   window.__redrawAlerts = () => { if (window.__applyEntrySource) window.__applyEntrySource(); smsRender(allAlerts()); };
