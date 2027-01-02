@@ -8398,43 +8398,71 @@ $("expDelete").hidden = false;
         handle.setAttribute("role", "button");
         handle.setAttribute("aria-label", "Drag to reorder " + a.name);
         handle.title = "Drag to reorder";
-        handle.addEventListener("pointerdown", (ev) => {
-          if (ev.pointerType === "mouse" && ev.button !== 0) return;
-          ev.preventDefault();
-          ev.stopPropagation();
-          handle.setPointerCapture(ev.pointerId);
-          group.classList.add("is-dragging");
-        });
-        const onMove = (ev) => {
-          if (!handle.hasPointerCapture(ev.pointerId)) return;
-          const target = document.elementFromPoint(ev.clientX, ev.clientY);
+        // Android WebView touch handling: use native touch events rather than pointer capture.
+        let activeTouchId = null;
+        const moveGroupToPoint = (x, y) => {
+          const target = document.elementFromPoint(x, y);
           const targetGroup = target && target.closest("#accList .acc-group");
           if (!targetGroup || targetGroup === group || targetGroup.parentNode !== group.parentNode) return;
           const rect = targetGroup.getBoundingClientRect();
-          const insertAfter = ev.clientY > rect.top + rect.height / 2;
+          const insertAfter = y > rect.top + rect.height / 2;
           targetGroup.parentNode.insertBefore(group, insertAfter ? targetGroup.nextSibling : targetGroup);
         };
-        const onUp = async (ev) => {
-          if (!handle.hasPointerCapture(ev.pointerId)) return;
-          handle.releasePointerCapture(ev.pointerId);
-          document.removeEventListener("pointermove", onMove);
-          document.removeEventListener("pointerup", onUp);
-          document.removeEventListener("pointercancel", onCancel);
+        const onTouchMove = (ev) => {
+          if (activeTouchId === null) return;
+          const touch = Array.from(ev.changedTouches).find((item) => item.identifier === activeTouchId);
+          if (!touch) return;
+          ev.preventDefault();
+          moveGroupToPoint(touch.clientX, touch.clientY);
+        };
+        const cleanupTouch = () => {
+          document.removeEventListener("touchmove", onTouchMove);
+          document.removeEventListener("touchend", onTouchEnd);
+          document.removeEventListener("touchcancel", onTouchCancel);
+        };
+        const onTouchEnd = async (ev) => {
+          if (activeTouchId === null) return;
+          const ended = Array.from(ev.changedTouches).some((item) => item.identifier === activeTouchId);
+          if (!ended) return;
+          activeTouchId = null;
+          cleanupTouch();
           group.classList.remove("is-dragging");
           await saveAccountOrder();
         };
-        const onCancel = (ev) => {
-          if (!handle.hasPointerCapture(ev.pointerId)) return;
-          handle.releasePointerCapture(ev.pointerId);
-          document.removeEventListener("pointermove", onMove);
-          document.removeEventListener("pointerup", onUp);
-          document.removeEventListener("pointercancel", onCancel);
+        const onTouchCancel = (ev) => {
+          if (activeTouchId === null) return;
+          const cancelled = Array.from(ev.changedTouches).some((item) => item.identifier === activeTouchId);
+          if (!cancelled) return;
+          activeTouchId = null;
+          cleanupTouch();
           group.classList.remove("is-dragging");
         };
-        handle.addEventListener("pointerdown", () => {
-          document.addEventListener("pointermove", onMove);
-          document.addEventListener("pointerup", onUp);
-          document.addEventListener("pointercancel", onCancel);
+        handle.addEventListener("touchstart", (ev) => {
+          if (activeTouchId !== null || !ev.changedTouches.length) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+          activeTouchId = ev.changedTouches[0].identifier;
+          group.classList.add("is-dragging");
+          document.addEventListener("touchmove", onTouchMove, { passive: false });
+          document.addEventListener("touchend", onTouchEnd);
+          document.addEventListener("touchcancel", onTouchCancel);
+        }, { passive: false });
+        // Keep mouse drag support for desktop browsers.
+        handle.addEventListener("pointerdown", (ev) => {
+          if (ev.pointerType !== "mouse" || ev.button !== 0) return;
+          ev.preventDefault();
+          handle.setPointerCapture(ev.pointerId);
+          group.classList.add("is-dragging");
+          const move = (moveEv) => moveGroupToPoint(moveEv.clientX, moveEv.clientY);
+          const finish = async () => {
+            if (handle.hasPointerCapture(ev.pointerId)) handle.releasePointerCapture(ev.pointerId);
+            document.removeEventListener("pointermove", move);
+            document.removeEventListener("pointerup", finish);
+            group.classList.remove("is-dragging");
+            await saveAccountOrder();
+          };
+          document.addEventListener("pointermove", move);
+          document.addEventListener("pointerup", finish);
         });
         card.append(handle);
       }
