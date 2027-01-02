@@ -8436,7 +8436,7 @@ $("expDelete").hidden = false;
           document.addEventListener("pointerup", onUp);
           document.addEventListener("pointercancel", onCancel);
         });
-        card.insertBefore(handle, head);
+        card.append(handle);
       }
       head.append(left, kind);
       head.addEventListener("click", () => {
